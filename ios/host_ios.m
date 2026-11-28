@@ -1,0 +1,242 @@
+// iOS shell for the Tempest HLE runner: UIKit view + touch input, AVFoundation audio/video, game launcher thread.
+#import <UIKit/UIKit.h>
+#import <AVFoundation/AVFoundation.h>
+#import <CoreMedia/CoreMedia.h>
+#import <CoreVideo/CoreVideo.h>
+#include <math.h>
+#include <stdlib.h>
+#include "host.h"
+
+extern int tmu_main(int argc, char **argv);
+extern const uint32_t *tmu_framebuffer(int *seq);
+extern void tmu_input_mouse(int x, int y, int down);
+extern void tmu_input_key_tap(int vk, int polls);
+extern void tmu_set_cd(int n);
+extern int tmu_get_cd(void);
+
+#pragma mark - audio
+
+static dispatch_queue_t gAudioQ;
+static AVAudioPlayer *gMusic;
+static NSMutableDictionary<NSNumber *, AVAudioPlayer *> *gSfx;
+
+static void audio_init(void) {
+    gAudioQ = dispatch_queue_create("tmu.audio", DISPATCH_QUEUE_SERIAL);
+    gSfx = [NSMutableDictionary new];
+    AVAudioSession *s = [AVAudioSession sharedInstance];
+    [s setCategory:AVAudioSessionCategoryPlayback error:nil];
+    [s setActive:YES error:nil];
+}
+
+void host_music_play(const char *path, int64_t dur) {
+    NSString *p = [NSString stringWithUTF8String:path];
+    dispatch_async(gAudioQ, ^{
+        [gMusic stop];
+        NSError *e = nil;
+        AVAudioPlayer *pl = [[AVAudioPlayer alloc] initWithContentsOfURL:[NSURL fileURLWithPath:p] fileTypeHint:AVFileTypeWAVE error:&e];
+        if (!pl) { NSLog(@"music open failed: %@", e); gMusic = nil; return; }
+        gMusic = pl; [pl prepareToPlay]; [pl play];
+    });
+}
+void host_music_stop(void) { dispatch_async(gAudioQ, ^{ [gMusic stop]; gMusic = nil; }); }
+
+static NSData *make_wav(const uint8_t *pcm, uint32_t len, int ch, int rate, int bits) {
+    NSMutableData *d = [NSMutableData dataWithCapacity:44 + len];
+    uint32_t riff = 36 + len, fmtLen = 16, srate = (uint32_t)rate, brate = (uint32_t)(rate * ch * (bits / 8)), dl = len;
+    uint16_t tag = 1, c = (uint16_t)ch, ba = (uint16_t)(ch * (bits / 8)), b = (uint16_t)bits;
+    [d appendBytes:"RIFF" length:4]; [d appendBytes:&riff length:4]; [d appendBytes:"WAVEfmt " length:8]; [d appendBytes:&fmtLen length:4];
+    [d appendBytes:&tag length:2]; [d appendBytes:&c length:2]; [d appendBytes:&srate length:4]; [d appendBytes:&brate length:4];
+    [d appendBytes:&ba length:2]; [d appendBytes:&b length:2]; [d appendBytes:"data" length:4]; [d appendBytes:&dl length:4];
+    [d appendBytes:pcm length:len];
+    return d;
+}
+void host_sfx_play(uint32_t id, const uint8_t *pcm, uint32_t len, int ch, int rate, int bits, int loop, int vol_db100) {
+    if (!len || ch < 1 || rate < 1000) return;
+    NSData *wav = make_wav(pcm, len, ch, rate, bits);   // copy now: guest memory may change
+    float gain = powf(10.0f, (float)vol_db100 / 2000.0f); if (gain > 1.0f) gain = 1.0f;
+    dispatch_async(gAudioQ, ^{
+        for (NSNumber *k in [gSfx allKeys]) if (![gSfx[k] isPlaying] && k.unsignedIntValue != id) [gSfx removeObjectForKey:k];
+        [gSfx[@(id)] stop];
+        NSError *e = nil;
+        AVAudioPlayer *pl = [[AVAudioPlayer alloc] initWithData:wav fileTypeHint:AVFileTypeWAVE error:&e];
+        if (!pl) { NSLog(@"sfx open failed: %@", e); return; }
+        pl.volume = gain; pl.numberOfLoops = loop ? -1 : 0; gSfx[@(id)] = pl; [pl play];
+    });
+}
+void host_sfx_stop(uint32_t id) { dispatch_async(gAudioQ, ^{ [gSfx[@(id)] stop]; [gSfx removeObjectForKey:@(id)]; }); }
+
+#pragma mark - video (expects <file>.mp4 next to each original .zmp video; see tools/convert_videos.py)
+
+static AVAssetReader *gVReader;
+static AVAssetReaderTrackOutput *gVOut;
+
+int host_video_open(const char *path, int *w, int *h, double *fps) {
+    @autoreleasepool {
+        NSString *mp4 = [[NSString stringWithUTF8String:path] stringByAppendingString:@".mp4"];
+        if (![[NSFileManager defaultManager] fileExistsAtPath:mp4]) { NSLog(@"no converted video for %s", path); return 0; }
+        AVURLAsset *a = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:mp4] options:nil];
+        AVAssetTrack *t = [[a tracksWithMediaType:AVMediaTypeVideo] firstObject];
+        if (!t) return 0;
+        NSError *e = nil;
+        gVReader = [[AVAssetReader alloc] initWithAsset:a error:&e];
+        if (!gVReader) return 0;
+        gVOut = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:t outputSettings:@{ (id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA) }];
+        [gVReader addOutput:gVOut];
+        if (![gVReader startReading]) { gVReader = nil; gVOut = nil; return 0; }
+        CGSize sz = t.naturalSize; *w = (int)sz.width; *h = (int)sz.height; *fps = t.nominalFrameRate > 1 ? t.nominalFrameRate : 15.0;
+        return 1;
+    }
+}
+int host_video_read(uint16_t *dst, int w, int h) {
+    @autoreleasepool {
+        if (!gVOut) return 0;
+        CMSampleBufferRef sb = [gVOut copyNextSampleBuffer];
+        if (!sb) return 0;
+        CVImageBufferRef ib = CMSampleBufferGetImageBuffer(sb);
+        CVPixelBufferLockBaseAddress(ib, kCVPixelBufferLock_ReadOnly);
+        const uint8_t *base = CVPixelBufferGetBaseAddress(ib);
+        size_t bpr = CVPixelBufferGetBytesPerRow(ib), bw = CVPixelBufferGetWidth(ib), bh = CVPixelBufferGetHeight(ib);
+        for (int y = 0; y < h && (size_t)y < bh; y++) {
+            const uint8_t *row = base + (size_t)y * bpr; uint16_t *o = dst + (size_t)y * w;
+            for (int x = 0; x < w && (size_t)x < bw; x++) {
+                uint8_t b = row[x * 4], g = row[x * 4 + 1], r = row[x * 4 + 2];
+                o[x] = (uint16_t)(((r >> 3) << 11) | ((g >> 2) << 5) | (b >> 3));
+            }
+        }
+        CVPixelBufferUnlockBaseAddress(ib, kCVPixelBufferLock_ReadOnly);
+        CFRelease(sb);
+        return 1;
+    }
+}
+void host_video_close(void) { [gVReader cancelReading]; gVReader = nil; gVOut = nil; }
+
+#pragma mark - game view
+
+static void release_buf(void *info, const void *data, size_t size) { free((void *)data); }
+
+@interface GameView : UIView
+@end
+@implementation GameView {
+    CGColorSpaceRef _cs; int _lastSeq; CADisplayLink *_link; int _press;
+}
+- (instancetype)initWithFrame:(CGRect)f {
+    self = [super initWithFrame:f];
+    self.backgroundColor = [UIColor blackColor];
+    self.multipleTouchEnabled = NO;
+    self.layer.contentsGravity = kCAGravityResizeAspect;
+    self.layer.magnificationFilter = kCAFilterNearest;
+    _cs = CGColorSpaceCreateDeviceRGB();
+    _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
+    _link.preferredFramesPerSecond = 30;
+    [_link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+    return self;
+}
+- (void)tick:(CADisplayLink *)l {
+    int seq; const uint32_t *fb = tmu_framebuffer(&seq);
+    if (seq == _lastSeq || seq == 0) return;
+    _lastSeq = seq;
+    size_t n = 640 * 480 * 4; uint32_t *copy = malloc(n); memcpy(copy, fb, n);
+    CGDataProviderRef dp = CGDataProviderCreateWithData(NULL, copy, n, release_buf);
+    CGImageRef img = CGImageCreate(640, 480, 8, 32, 640 * 4, _cs, kCGBitmapByteOrder32Little | kCGImageAlphaNoneSkipFirst, dp, NULL, false, kCGRenderingIntentDefault);
+    self.layer.contents = (__bridge id)img;
+    CGImageRelease(img); CGDataProviderRelease(dp);
+}
+- (CGPoint)gamePoint:(UITouch *)t {
+    CGPoint p = [t locationInView:self]; CGSize s = self.bounds.size;
+    CGFloat sc = MIN(s.width / 640.0, s.height / 480.0), w = 640 * sc, h = 480 * sc, ox = (s.width - w) / 2, oy = (s.height - h) / 2;
+    CGFloat x = (p.x - ox) / sc, y = (p.y - oy) / sc;
+    return CGPointMake(MAX(0, MIN(639, x)), MAX(0, MIN(479, y)));
+}
+- (void)touchesBegan:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { _press++; CGPoint p = [self gamePoint:ts.anyObject]; tmu_input_mouse((int)p.x, (int)p.y, 1); }
+- (void)touchesMoved:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { CGPoint p = [self gamePoint:ts.anyObject]; tmu_input_mouse((int)p.x, (int)p.y, 1); }
+- (void)releaseTouches:(NSSet<UITouch *> *)ts {
+    CGPoint p = [self gamePoint:ts.anyObject]; int token = _press;
+    tmu_input_mouse((int)p.x, (int)p.y, 1);          // keep the button down briefly so the game's per-frame polling sees it
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 90 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ if (token == self->_press) tmu_input_mouse((int)p.x, (int)p.y, 0); });
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { [self releaseTouches:ts]; }
+- (void)touchesCancelled:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { [self releaseTouches:ts]; }
+@end
+
+#pragma mark - app
+
+@interface GameVC : UIViewController
+@property (nonatomic, strong) UIButton *cdButton;
+@end
+@implementation GameVC
+- (UIButton *)makeButton:(NSString *)title x:(CGFloat)x action:(SEL)sel {
+    UIButton *b = [UIButton buttonWithType:UIButtonTypeSystem];
+    [b setTitle:title forState:UIControlStateNormal]; [b setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    b.backgroundColor = [UIColor colorWithWhite:0 alpha:0.45]; b.layer.cornerRadius = 8; b.titleLabel.font = [UIFont boldSystemFontOfSize:14];
+    b.frame = CGRectMake(x, 0, 64, 34); b.autoresizingMask = UIViewAutoresizingFlexibleLeftMargin | UIViewAutoresizingFlexibleBottomMargin;
+    [b addTarget:self action:sel forControlEvents:UIControlEventTouchUpInside];
+    return b;
+}
+- (void)loadView { self.view = [[GameView alloc] initWithFrame:[UIScreen mainScreen].bounds]; }
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    CGFloat w = self.view.bounds.size.width;
+    UIButton *esc = [self makeButton:@"ESC" x:w - 140 action:@selector(onEsc)];
+    self.cdButton = [self makeButton:[NSString stringWithFormat:@"CD%d", tmu_get_cd()] x:w - 70 action:@selector(onCD)];
+    for (UIButton *b in @[esc, self.cdButton]) { CGRect f = b.frame; f.origin.y = 8; b.frame = f; [self.view addSubview:b]; }
+}
+- (void)onEsc { tmu_input_key_tap(27, 8); }
+- (void)onCD { tmu_set_cd((tmu_get_cd() % 4) + 1); [self.cdButton setTitle:[NSString stringWithFormat:@"CD%d", tmu_get_cd()] forState:UIControlStateNormal]; }
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskLandscape; }
+- (BOOL)prefersStatusBarHidden { return YES; }
+- (BOOL)prefersHomeIndicatorAutoHidden { return YES; }
+@end
+
+static NSString *FindGameRoot(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSMutableArray *cands = [NSMutableArray arrayWithObject:docs];
+    for (NSString *n in [fm contentsOfDirectoryAtPath:docs error:nil]) {
+        NSString *p = [docs stringByAppendingPathComponent:n]; BOOL d = NO;
+        if ([fm fileExistsAtPath:p isDirectory:&d] && d) {
+            [cands addObject:p];
+            for (NSString *n2 in [fm contentsOfDirectoryAtPath:p error:nil]) {
+                NSString *p2 = [p stringByAppendingPathComponent:n2]; BOOL d2 = NO;
+                if ([fm fileExistsAtPath:p2 isDirectory:&d2] && d2) [cands addObject:p2];
+            }
+        }
+    }
+    for (NSString *c in cands)
+        for (NSString *f in [fm contentsOfDirectoryAtPath:c error:nil])
+            if ([f caseInsensitiveCompare:@"dllmain.dll"] == NSOrderedSame) return c;
+    return nil;
+}
+
+@interface AppDelegate : UIResponder <UIApplicationDelegate>
+@property (nonatomic, strong) UIWindow *window;
+@end
+@implementation AppDelegate
+- (UIInterfaceOrientationMask)application:(UIApplication *)a supportedInterfaceOrientationsForWindow:(UIWindow *)w { return UIInterfaceOrientationMaskLandscape; }
+- (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)opts {
+    setenv("TMU_TRACE", "1", 1);                       // keep going when an unimplemented Win32 call is hit
+    audio_init();
+    app.idleTimerDisabled = YES;
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    [[NSFileManager defaultManager] createDirectoryAtPath:[docs stringByAppendingPathComponent:@"Tempest"] withIntermediateDirectories:YES attributes:nil error:nil];
+    self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
+    NSString *root = FindGameRoot();
+    if (!root) {
+        UIViewController *vc = [UIViewController new]; vc.view.backgroundColor = [UIColor blackColor];
+        UILabel *l = [[UILabel alloc] initWithFrame:vc.view.bounds]; l.numberOfLines = 0; l.textAlignment = NSTextAlignmentCenter; l.textColor = [UIColor whiteColor];
+        l.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        l.text = @"Tempest\n\nFiles 앱 > 이 iPhone > Tempest 폴더에\n압축을 푼 게임 폴더(dllmain.dll이 있는 폴더)를 넣고\n앱을 다시 실행하세요.";
+        [vc.view addSubview:l]; self.window.rootViewController = vc;
+    } else {
+        self.window.rootViewController = [GameVC new];
+        char *r = strdup(root.fileSystemRepresentation);
+        NSThread *t = [[NSThread alloc] initWithBlock:^{ char *argv[2] = { "tmu", r }; int rc = tmu_main(2, argv); NSLog(@"tmu_main exited: %d", rc); }];
+        t.stackSize = 16 << 20; t.name = @"tempest-vm"; [t start];
+    }
+    [self.window makeKeyAndVisible];
+    return YES;
+}
+@end
+
+int main(int argc, char *argv[]) {
+    @autoreleasepool { return UIApplicationMain(argc, argv, nil, NSStringFromClass([AppDelegate class])); }
+}

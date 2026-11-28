@@ -1,0 +1,45 @@
+# Tempest iOS (실험 단계)
+
+창세기전 템페스트(Windows판)를 iPhone에서 실행하기 위한 프로젝트입니다. 원본 `dllmain.dll`(32비트 x86 엔진)을
+인터프리터로 그대로 실행하고, Win32/DirectDraw/DirectShow/DirectSound 호출만 앱이 대신 처리합니다.
+Wine이나 JIT가 필요 없어서 일반 iOS 기기(사이드로딩)에서 동작하도록 설계했습니다.
+
+> 상태: PC(리눅스 x86)에서는 인트로 → 타이틀 → 게임 시작 → 대사 장면까지 실행 확인.
+> **iOS 앱(`ios/`)은 아직 한 번도 컴파일/실행해 보지 못했습니다.** 첫 빌드에서 오류가 날 수 있습니다.
+
+## 구성
+- `core/` 플랫폼 독립 코어 (x86 인터프리터, PE 로더, Win32/DirectX HLE, 네이티브 최적화). `host.h`가 플랫폼 인터페이스
+- `ios/` iOS 셸 (UIKit 화면, 터치 입력, AVFoundation 음악/효과음/동영상), `build.sh`, `Info.plist`
+- `tools/convert_videos.py` 동영상 변환 (Indeo 5 AVI → H.264)
+- `.github/workflows/ios.yml` GitHub Actions에서 서명 없는 IPA 빌드
+
+## 빌드
+GitHub에 올린 뒤 Actions의 "Build unsigned IPA"를 실행하면 `Tempest-unsigned-ipa` 아티팩트로 IPA가 나옵니다.
+로컬(macOS): `./ios/build.sh` → `ios/build/Tempest.ipa`. 서명은 AltStore / Sideloadly 등으로 하세요.
+
+## 게임 데이터 준비
+1. 원본 게임 압축을 풉니다 (`dllmain.dll`, `CD1`~`CD4` 폴더가 보이는 폴더).
+2. 동영상 변환(PC에서): `python3 tools/convert_videos.py <게임 폴더>` (ffmpeg 필요, 59개 파일, 수 분 이내).
+   변환하지 않으면 동영상은 건너뛰고 게임은 진행됩니다.
+3. iPhone의 Files 앱 → 이 iPhone → Tempest 폴더에 게임 폴더를 복사합니다. 폴더 안에 `dllmain.dll`이 있으면 됩니다
+   (`Tempest/dllmain.dll` 또는 `Tempest/Tempest/dllmain.dll` 모두 인식). 전체 약 2.4GB + 변환된 mp4.
+4. 앱을 실행합니다. 세이브는 게임 폴더의 `save/`에 만들어집니다.
+
+## 조작
+- 터치 = 마우스 (화면을 누르면 클릭, 드래그하면 커서 이동)
+- 우상단 `ESC`: 동영상/컷신 건너뛰기에 사용
+- 우상단 `CD1~4`: 삽입된 CD 변경. 게임이 "N막 CD를 넣어주십시오"를 띄우면 해당 번호로 맞춰 주세요
+
+## 알려진 한계 (정직하게)
+- iOS 앱 빌드와 실행은 미검증. 특히 AVFoundation 쪽(음악, 효과음, 동영상)은 코드만 작성한 상태
+- iPhone에서의 속도는 미측정. PC에서는 오프닝 구간이 프레임당 약 0.3M 명령이지만 장면에 따라 약 2M까지 올라감
+- 효과음은 DirectSound 버퍼를 재생할 때마다 AVAudioPlayer를 만드는 단순한 방식이라 지연이 있을 수 있음. 실제 게임에서 효과음이 호출되는 것은 아직 PC에서도 확인하지 못함
+- 맵 이동, 전투 등 컷신/대사 이후 구간은 검증하지 못함
+- x87 부동소수점을 `double`로 처리하므로 원본과 미세하게 다를 수 있음
+
+## PC에서 실행 (개발용)
+```
+gcc -O2 -w -o tmu core/x86.c core/main.c core/host_stub.c -lm
+TMU_TRACE=1 ./tmu <게임 폴더>
+```
+환경변수: `TMU_INPUT`(입력 스크립트), `TMU_FRAMES`/`TMU_DUMP_EVERY`(화면 덤프), `TMU_STATS`, `TMU_PROF`, `TMU_VERIFY`(네이티브 최적화 검증) 등. 동영상은 PC에서 ffmpeg를 파이프로 사용합니다.
