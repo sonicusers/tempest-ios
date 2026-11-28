@@ -1,0 +1,17 @@
+name: Build unsigned IPA
+on:
+  workflow_dispatch:
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: |
+          chmod +x ios/build.sh
+          ./ios/build.sh
+      - name: Upload IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tempest-unsigned-ipa
+          path: ios/build/Tempest.ipa
