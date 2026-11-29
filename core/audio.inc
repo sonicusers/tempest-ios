@@ -69,4 +69,49 @@ static uint32_t w_waveOutOpen(CPU *c) {
 static uint32_t w_waveOutPrepare(CPU *c) { uint32_t h = ARG(1); m_wr32(c, h + 16, m_rd32(c, h + 16) | 2); return 0; }
 static uint32_t w_waveOutUnprepare(CPU *c) { uint32_t h = ARG(1); m_wr32(c, h + 16, m_rd32(c, h + 16) & ~2u); return 0; }
 static uint32_t w_waveOutWrite(CPU *c) { uint32_t h = ARG(1); wave_note(c, m_rd32(c, h), m_rd32(c, h + 4), "waveOutWrite"); m_wr32(c, h + 16, (m_rd32(c, h + 16) | 1) & ~0u); return 0; }
-static uint32_t w_sndPlaySoundA(CPU *c) { if (ARG(0)) fprintf(stderr, "  [sndPlaySound] %s\n", STR(ARG(0))); return 1; }
+/* sndPlaySoundA: the engine plays its sound effects (sword swings, hits, ...) with sndPlaySoundA(<WAV image in memory>, SND_ASYNC|SND_MEMORY [|SND_LOOP]),
+ * and stops them with sndPlaySoundA(NULL, ...). Like Windows, only one such sound plays at a time: a new one replaces the previous one. */
+#define SNDPLAY_ID 0x7F000001u
+static int snd_parse_wav(const uint8_t *w, size_t n, const uint8_t **pcm, uint32_t *plen, int *ch, int *rate, int *bits) {
+    if (n < 12 || memcmp(w, "RIFF", 4) || memcmp(w + 8, "WAVE", 4)) return 0;
+    size_t p = 12; int have_fmt = 0; *ch = 1; *rate = 22050; *bits = 16;
+    while (p + 8 <= n) {
+        uint32_t sz = w[p + 4] | (w[p + 5] << 8) | (w[p + 6] << 16) | ((uint32_t)w[p + 7] << 24);
+        if (!memcmp(w + p, "fmt ", 4) && sz >= 16 && p + 8 + 16 <= n) {
+            uint16_t tag = w[p + 8] | (w[p + 9] << 8);
+            if (tag != 1) return 0;   /* PCM only (the game's effects are 16-bit PCM) */
+            *ch = w[p + 10] | (w[p + 11] << 8); *rate = w[p + 12] | (w[p + 13] << 8) | (w[p + 14] << 16) | (w[p + 15] << 24); *bits = w[p + 22] | (w[p + 23] << 8); have_fmt = 1;
+        } else if (!memcmp(w + p, "data", 4)) {
+            if (!have_fmt) return 0;
+            size_t avail = n - (p + 8); if (sz > avail) sz = (uint32_t)avail;
+            *pcm = w + p + 8; *plen = sz; return 1;
+        }
+        p += 8 + (size_t)sz + (sz & 1);
+    }
+    return 0;
+}
+static uint32_t w_sndPlaySoundA(CPU *c) {
+    uint32_t p = ARG(0), fl = ARG(1);
+    static int nlog = 0;
+    if (!p) { host_sfx_stop(SNDPLAY_ID); if (nlog++ < 40) fprintf(stderr, "  [sndPlaySound] stop (flags=%x)\n", fl); return 1; }
+    const uint8_t *pcm = NULL; uint32_t plen = 0; int ch = 1, rate = 22050, bits = 16; uint8_t *tmp = NULL; int ok = 0;
+    if (fl & 4) {   /* SND_MEMORY: p points to a complete WAV image in guest memory */
+        if ((uint64_t)p + 12 < c->memsz) {
+            uint32_t riff = m_rd32(c, p + 4); size_t n = (size_t)riff + 8;
+            if ((uint64_t)p + n > c->memsz) n = (size_t)(c->memsz - p);
+            ok = snd_parse_wav(c->mem + p, n, &pcm, &plen, &ch, &rate, &bits);
+        }
+    } else {        /* file name */
+        char path[1100];
+        if (resolve_path(STR(p), path, sizeof path) == 1) {
+            FILE *f = fopen(path, "rb");
+            if (f) { fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
+                if (n > 12 && n < (32 << 20) && (tmp = malloc((size_t)n)) && fread(tmp, 1, (size_t)n, f) == (size_t)n) ok = snd_parse_wav(tmp, (size_t)n, &pcm, &plen, &ch, &rate, &bits);
+                fclose(f); }
+        }
+    }
+    if (nlog++ < 40) fprintf(stderr, "  [sndPlaySound] %s flags=%x -> %s %d ch %d Hz %d bit %u bytes%s\n", (fl & 4) ? "<memory>" : STR(p), fl, ok ? "play" : "UNSUPPORTED", ch, rate, bits, plen, (fl & 8) ? " loop" : "");
+    if (ok && plen) host_sfx_play(SNDPLAY_ID, pcm, plen, ch, rate, bits, (fl & 8) != 0, 0);
+    free(tmp);
+    return 1;
+}
