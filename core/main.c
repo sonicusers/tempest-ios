@@ -418,7 +418,8 @@ static void dump_state(void) {
             c->r[0], c->r[1], c->r[2], c->r[3], c->r[4], c->r[5], c->r[6], c->r[7], c->eip, c->eflags);
 }
 
-int tmu_main(int argc, char **argv) {
+static volatile int vm_done = 0;
+static int tmu_main_impl(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: %s <Tempest dir> [-v] [maxinstr]\n", argv[0]); return 1; }
     for (int i = 2; i < argc; i++) if (!strcmp(argv[i], "-v")) verbose = 1;
     if (getenv("TMU_BP")) { char *s = strdup(getenv("TMU_BP")), *sv = NULL; for (char *t = strtok_r(s, ",", &sv); t && cpu.ntrace < 16; t = strtok_r(NULL, ",", &sv)) cpu.trace_addr[cpu.ntrace++] = (uint32_t)strtoul(t, 0, 16); }
@@ -427,7 +428,7 @@ int tmu_main(int argc, char **argv) {
     trace_mode = getenv("TMU_TRACE") != NULL; input_parse(); files_log = getenv("TMU_FILES") != NULL; if (getenv("TMU_CD")) current_cd = atoi(getenv("TMU_CD"));
     snprintf(game_root, sizeof game_root, "%s", argv[1]);
     { char sd[1000]; snprintf(sd, sizeof sd, "%s/save", game_root); mkdir(sd, 0755); }
-    uint64_t budget = 2000000000ull;
+    uint64_t budget = ~0ULL;   /* unlimited unless a limit is given on the command line */
     if (argc > 2 && argv[argc - 1][0] != '-') budget = strtoull(argv[argc - 1], 0, 10);
 
     cpu.mem = mmap(NULL, MEMSZ, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
@@ -473,12 +474,14 @@ int tmu_main(int argc, char **argv) {
     return 0;
 }
 
+int tmu_main(int argc, char **argv) { int rc = tmu_main_impl(argc, argv); vm_done = 1; return rc; }
+
 /* ---- API for platform shells ---- */
 const uint32_t *tmu_framebuffer(int *seq) { *seq = tmu_fb_seq; return tmu_fb; }
 void tmu_input_mouse(int x, int y, int down) { mouse_x = x; mouse_y = y; keys[1] = down ? 1 : 0; }
 void tmu_input_key(int vk, int down) { keys[vk & 255] = down ? 1 : 0; }
 void tmu_input_key_tap(int vk, int polls) { keys[vk & 255] = 1; tap[vk & 255] = polls ? polls : 6; }
-void tmu_status(int *frame, int *halted, unsigned long long *icount, unsigned *eip) { *frame = frame_no; *halted = cpu.halted; *icount = cpu.icount; *eip = cpu.eip; }
+void tmu_status(int *frame, int *halted, unsigned long long *icount, unsigned *eip) { *frame = frame_no; *halted = vm_done ? 3 : cpu.halted; *icount = cpu.icount; *eip = cpu.eip; }
 void tmu_request_dump(void) { dump_req = 1; }
 void tmu_set_cd(int n) { if (n >= 1 && n <= 4) current_cd = n; }
 int  tmu_get_cd(void) { return current_cd; }

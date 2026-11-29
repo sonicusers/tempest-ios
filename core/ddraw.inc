@@ -58,7 +58,7 @@ static void present(CPU *c, Surf *s) {
             for (uint32_t x = 0; x < ww; x++, a += bp) { uint32_t v = bp == 1 ? m_rd8(c, a) : bp == 2 ? m_rd16(c, a) : m_rd32(c, a); tmu_fb[y * 640 + x] = pix_rgba(c, s, v); } }
         tmu_fb_seq++; }
     { static int st = -1; static uint64_t li = 0; static uint32_t lt = 0; if (st < 0) st = getenv("TMU_STATS") != NULL;
-      if (st && frame_no % 300 == 0) { uint32_t t = now_ms(); fprintf(stderr, "  [stats] frame %d: %.2f Minstr/frame, %.1f Minstr/s (wall %u ms)\n", frame_no, (c->icount - li) / 300.0 / 1e6, (c->icount - li) / 1e3 / (t - lt ? t - lt : 1), t - lt); li = c->icount; lt = t; } }
+      if (st && frame_no % 300 == 0) { uint32_t t = now_ms(); fprintf(stderr, "  [stats] frame %d: %.2f Minstr/frame, %.1f Minstr/s (wall %u ms, total %llu Minstr)\n", frame_no, (c->icount - li) / 300.0 / 1e6, (c->icount - li) / 1e3 / (t - lt ? t - lt : 1), t - lt, (unsigned long long)(c->icount / 1000000)); li = c->icount; lt = t; } }
     const char *dir = getenv("TMU_FRAMES"); if (!dir) return;
     static int every = 0; if (!every) every = getenv("TMU_DUMP_EVERY") ? atoi(getenv("TMU_DUMP_EVERY")) : 60;
     if (frame_no % every != 0 || dumped >= 800) return;
