@@ -1,6 +1,7 @@
 /* ---- DirectDraw HLE: COM objects live in guest memory, their vtable slots point at stubs ---- */
+#define SURF_MAX 8192
 typedef struct { int used; uint32_t w, h, pitch, bpp, buf, caps, obj, back, pal, ck_lo, ck_hi, has_ck; int primary; } Surf;
-static Surf surfs[512]; static int nsurf = 0;
+static Surf surfs[SURF_MAX]; static int nsurf = 0;
 typedef struct { uint32_t col[256]; } Pal;
 static Pal pals[16]; static int npal = 0;
 static uint32_t dd_w = 640, dd_h = 480, dd_bpp = 8;
@@ -83,7 +84,7 @@ static void fill_desc(CPU *c, uint32_t d, Surf *s, int with_ptr, uint32_t ptr) {
 }
 static int new_surf(CPU *c, uint32_t w, uint32_t h, uint32_t bpp, uint32_t caps, int primary) {
     int i = 0; while (i < nsurf && surfs[i].used) i++;
-    if (i == nsurf) { if (nsurf >= 512) { fprintf(stderr, "too many surfaces\n"); exit(2); } nsurf++; }
+    if (i == nsurf) { if (nsurf >= SURF_MAX) { fprintf(stderr, "too many surfaces (%d)\n", nsurf); return -1; } nsurf++; }
     Surf *s = &surfs[i]; memset(s, 0, sizeof *s);
     s->used = 1; s->w = w; s->h = h; s->bpp = bpp; s->pitch = (w * (bpp / 8) + 3) & ~3u; s->caps = caps; s->primary = primary;
     s->buf = hp_alloc(c, s->pitch * h + 64); s->obj = obj_new(c, IF_SURF, i); return i;
@@ -144,6 +145,7 @@ static uint32_t com_call(CPU *c) {
             int prim = (caps & 0x200) != 0;
             if (prim) { w = dd_w; h = dd_h; bpp = dd_bpp; }
             int i = new_surf(c, w, h, bpp, caps, prim);
+            if (i < 0) { m_wr32(c, ARG(2), 0); return 0x8007000Eu; /* E_OUTOFMEMORY */ }
             if (prim && (fl & 0x20) && m_rd32(c, d + 20) > 0) { int b = new_surf(c, w, h, bpp, 4 /*BACKBUFFER*/, 0); surfs[i].back = surfs[b].obj; }
             fprintf(stderr, "  [CreateSurface] flags=%x caps=%x %ux%u bpp=%u -> %08x%s\n", fl, caps, w, h, bpp, surfs[i].obj, surfs[i].back ? " (+backbuf)" : "");
             m_wr32(c, ARG(2), surfs[i].obj); return 0; }
