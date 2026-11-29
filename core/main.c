@@ -33,6 +33,9 @@ typedef struct { char dll[24]; char name[64]; hfn fn; int nargs; int known; int 
 static Imp imps[STUB_MAX];
 static int nimps = 0;
 static Imp *cur = NULL;
+static volatile int dump_req = 0;
+static int ring_idx[64]; static uint32_t ring_ret[64]; static unsigned ring_n = 0;
+static void maybe_dump(CPU *c);
 
 #define ARG(n) m_rd32(c, c->r[ESP] + 4 + 4 * (n))
 #define STR(a) ((const char *)(c->mem + (a)))
@@ -181,7 +184,18 @@ static uint32_t now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC,
 static void thr_save(CPU *c, Thr *t) { memcpy(t->r, c->r, sizeof t->r); t->eip = c->eip; t->eflags = c->eflags; t->fs = c->fs_base; memcpy(t->st, c->st, sizeof t->st); t->top = c->top; t->fsw = c->fsw; t->fcw = c->fcw; }
 static void thr_load(CPU *c, Thr *t) { memcpy(c->r, t->r, sizeof t->r); c->eip = t->eip; c->eflags = t->eflags; c->fs_base = t->fs; memcpy(c->st, t->st, sizeof c->st); c->top = t->top; c->fsw = t->fsw; c->fcw = t->fcw; }
 static int thr_runnable(Thr *t, uint32_t now) { return t->used && t->alive && !t->suspended && (int32_t)(now - t->wake) >= 0; }
+static void maybe_dump(CPU *c) {
+    if (!dump_req) return; dump_req = 0;
+    fprintf(stderr, "=== STATE DUMP ===  instrs=%llu halted=%d thread=%d\n", (unsigned long long)c->icount, c->halted, cur_thr);
+    fprintf(stderr, "EAX=%08x ECX=%08x EDX=%08x EBX=%08x ESP=%08x EBP=%08x ESI=%08x EDI=%08x EIP=%08x FL=%03x\n", c->r[0], c->r[1], c->r[2], c->r[3], c->r[4], c->r[5], c->r[6], c->r[7], c->eip, c->eflags);
+    fprintf(stderr, "code @eip:"); for (int i = 0; i < 12; i++) fprintf(stderr, " %02x", m_rd8(c, c->eip + i)); fprintf(stderr, "\nstack:"); for (int i = 0; i < 12; i++) fprintf(stderr, " %08x", m_rd32(c, c->r[ESP] + 4 * i)); fprintf(stderr, "\n");
+    for (int i = 0; i < 16; i++) if (thr[i].used) fprintf(stderr, "thread %d: alive=%d suspended=%d wake_in=%d ms eip=%08x\n", i, thr[i].alive, thr[i].suspended, (int)(thr[i].wake - now_ms()), i == cur_thr ? c->eip : thr[i].eip);
+    fprintf(stderr, "last HLE calls (oldest first):\n");
+    for (int i = 32; i >= 1; i--) { unsigned n = ring_n - i; if (ring_n < (unsigned)i) continue; int ix = ring_idx[n & 63]; if (ix >= 0 && ix < nimps) fprintf(stderr, "  %s!%s  ret=%08x\n", imps[ix].dll, imps[ix].name, ring_ret[n & 63]); }
+    fprintf(stderr, "=== END DUMP ===\n"); fflush(stderr);
+}
 static void do_sched(CPU *c, int reason) {
+    if (dump_req) maybe_dump(c);
     if (reason == 2) { thr[cur_thr].alive = 0; fprintf(stderr, "  [thread %d finished]\n", cur_thr); }
     else thr_save(c, &thr[cur_thr]);
     for (;;) {
@@ -303,6 +317,8 @@ static void bind_imp(Imp *im) {
 
 static void hle_dispatch(CPU *c) {
     int idx = (int)((c->eip - STUB_BASE) / 8);
+    if (dump_req) maybe_dump(c);
+    ring_idx[ring_n & 63] = idx; ring_ret[ring_n & 63] = m_rd32(c, c->r[ESP]); ring_n++;
     if (idx < 0 || idx >= nimps) { fprintf(stderr, "bad stub %08x\n", c->eip); c->halted = 2; return; }
     Imp *im = &imps[idx];
     if (!im->known && trace_mode) {
@@ -463,6 +479,7 @@ void tmu_input_mouse(int x, int y, int down) { mouse_x = x; mouse_y = y; keys[1]
 void tmu_input_key(int vk, int down) { keys[vk & 255] = down ? 1 : 0; }
 void tmu_input_key_tap(int vk, int polls) { keys[vk & 255] = 1; tap[vk & 255] = polls ? polls : 6; }
 void tmu_status(int *frame, int *halted, unsigned long long *icount, unsigned *eip) { *frame = frame_no; *halted = cpu.halted; *icount = cpu.icount; *eip = cpu.eip; }
+void tmu_request_dump(void) { dump_req = 1; }
 void tmu_set_cd(int n) { if (n >= 1 && n <= 4) current_cd = n; }
 int  tmu_get_cd(void) { return current_cd; }
 #ifndef TMU_LIB

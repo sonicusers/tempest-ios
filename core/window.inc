@@ -78,6 +78,7 @@ static void input_parse(void) {
     free(s);
 }
 void input_tick(int frame) {
+    { static int da = -1; if (da < 0) da = getenv("TMU_DUMP_AT") ? atoi(getenv("TMU_DUMP_AT")) : 0; if (da && frame == da) dump_req = 1; }
     for (int i = 0; i < ninev; i++) {
         InEv *v = &inev[i]; if (v->done || frame < v->frame) continue; v->done = 1;
         if (!strcmp(v->kind, "md") || !strcmp(v->kind, "mu") || !strcmp(v->kind, "mm")) {
