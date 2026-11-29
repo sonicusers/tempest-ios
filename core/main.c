@@ -263,7 +263,7 @@ static struct { const char *name; int nargs; hfn fn; } H[] = {
     {"CreateFileA", 7, h_CreateFileA}, {"ReadFile", 5, h_ReadFile}, {"WriteFile", 5, h_WriteFile}, {"SetFilePointer", 4, h_SetFilePointer},
     {"GetFileSize", 2, h_GetFileSize}, {"CloseHandle", 1, h_CloseHandle}, {"FlushFileBuffers", 1, h_FlushFileBuffers}, {"SetEndOfFile", 1, h_SetEndOfFile},
     {"GetDriveTypeA", 1, h_GetDriveTypeA}, {"FindFirstFileA", 2, h_FindFirstFileA}, {"Sleep", 1, h_Sleep2}, {"timeGetTime", 0, h_GetTickCount},
-    {"_open", 3, h_open}, {"_creat", 2, h_creat}, {"_read", 3, h_read}, {"_write", 3, h_write}, {"_close", 1, h_close},
+    {"_open", 2, h_open}, {"_creat", 2, h_creat}, {"_read", 3, h_read}, {"_write", 3, h_write}, {"_close", 1, h_close},
     {"GetActiveWindow", 0, u_GetActiveWindow}, {"GetCursorPos", 1, u_GetCursorPos}, {"ClientToScreen", 2, u_ClientToScreen}, {"OffsetRect", 3, u_OffsetRect},
     {"SetRect", 5, u_SetRect}, {"GetKeyboardState", 1, u_GetKeyboardState}, {"SetWindowLongA", 3, u_SetWindowLongA}, {"PeekMessageA", 5, u_PeekMessageA},
     {"GetMessageA", 4, u_GetMessageA}, {"DispatchMessageA", 1, u_DispatchMessageA}, {"MessageBoxA", 4, u_MessageBoxA}, {"wvsprintfA", 3, u_wvsprintfA},
@@ -295,7 +295,7 @@ static struct { const char *name; int nargs; } SN[] = {
  {"waveOutOpen",6},{"timeGetTime",0},{"mmioOpenA",3},{"mmioSeek",3},{"mmioGetInfo",3},{"mmioAdvance",3},{"mmioSetInfo",3},{"mmioDescend",4},
  {"mmioRead",3},{"mmioAscend",3},{"waveOutReset",1},{"sndPlaySoundA",2},{"waveOutPrepareHeader",3},{"waveOutWrite",3},
  {"SetEnvironmentVariableA",2},{"GetLocaleInfoA",4},{"SuspendThread",1},{"ResumeThread",1},{"CloseHandle",1},{"TerminateThread",2},
- {"ExitThread",1},{"Sleep",1},{"CreateThread",6},{"GetDriveTypeA",1},{"_write",3},{"_read",3},{"_close",1},{"_open",3},{"_creat",2},
+ {"ExitThread",1},{"Sleep",1},{"CreateThread",6},{"GetDriveTypeA",1},{"_write",3},{"_read",3},{"_close",1},{"_open",2},{"_creat",2},
  {"ReadFile",5},{"GetFileSize",2},{"CreateFileA",7},{"FlushFileBuffers",1},{"LoadLibraryA",1},{"SetFilePointer",4},{"WriteFile",5},
  {"SetEndOfFile",1},{"CompareStringW",6},{"CompareStringA",6},{"FileTimeToSystemTime",2},{"FileTimeToLocalFileTime",2},{"FindFirstFileA",2},
  {"RtlUnwind",4},{"GetTimeFormatA",6},{"GetDateFormatA",6},{"GetLocalTime",1},{0,0}
@@ -313,8 +313,12 @@ static int name_match(const char *guest, const char *real) {
     return mism <= 1;
 }
 static void bind_imp(Imp *im) {
+    int found = 0;
     for (int i = 0; H[i].name; i++)
-        if (name_match(im->name, H[i].name)) { im->fn = H[i].fn; im->nargs = H[i].nargs; im->known = 1; return; }
+        if (name_match(im->name, H[i].name)) {
+            if (!found) { im->fn = H[i].fn; im->nargs = H[i].nargs; im->known = 1; found = 1; }
+            else fprintf(stderr, "  [import-AMBIGUOUS] %s also matches %s (nargs %d vs %d) -- first match used\n", im->name, H[i].name, H[i].nargs, im->nargs);
+        }
 }
 
 static void hle_dispatch(CPU *c) {
@@ -461,6 +465,7 @@ static int tmu_main_impl(int argc, char **argv) {
     int unk = 0; for (int i = 0; i < nimps; i++) if (!imps[i].known) unk++;
     fprintf(stderr, "imports unimplemented so far: %d / %d\n", unk, nimps);
     for (int i = 0; i < nimps; i++) if (!imps[i].known) fprintf(stderr, "  unimplemented: %s!%s\n", imps[i].dll, imps[i].name);
+    for (int i = 0; i < nimps; i++) fprintf(stderr, "  [import %3d] stub=%08x %s!%s nargs=%d %s\n", i, STUB_BASE + 8 * i, imps[i].dll, imps[i].name, imps[i].nargs, imps[i].known ? "" : "UNIMPL");
 
     uint32_t a1[3] = {base, 1, 0};
     call_guest(entry, 3, a1, budget);
