@@ -13,6 +13,8 @@ extern void tmu_input_mouse(int x, int y, int down);
 extern void tmu_input_key_tap(int vk, int polls);
 extern void tmu_set_cd(int n);
 extern int tmu_get_cd(void);
+extern void tmu_set_speed(int n);
+extern int tmu_get_speed(void);
 extern void tmu_request_dump(void);
 extern int tmu_game_vol_db100;
 extern void tmu_status(int *frame, int *halted, unsigned long long *icount, unsigned *eip);
@@ -203,7 +205,7 @@ static volatile BOOL gSkipMode;   // SKIP button: when ON, holding the screen au
 @interface GameView : UIView
 @end
 @implementation GameView {
-    CGColorSpaceRef _cs; int _lastSeq; CADisplayLink *_link; int _press; BOOL _swallow; CGPoint _lastPt; NSTimer *_autoTimer; int _autoGen;   // _swallow: touch started during a video; keep it away from the game
+    CGColorSpaceRef _cs; int _lastSeq; CADisplayLink *_link; int _press; BOOL _swallow; CGPoint _lastPt; NSTimer *_autoTimer; int _autoGen; BOOL _autoVideo; BOOL _held; int _acPhase, _acF0; double _acT0;   // _swallow: touch started during a video; keep it away from the game
 }
 - (instancetype)initWithFrame:(CGRect)f {
     self = [super initWithFrame:f];
@@ -215,9 +217,6 @@ static volatile BOOL gSkipMode;   // SKIP button: when ON, holding the screen au
     _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
     _link.preferredFramesPerSecond = 30;
     [_link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
-    UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(onLongPress:)];
-    lp.minimumPressDuration = 0.5; lp.allowableMovement = 10000; lp.cancelsTouchesInView = NO;
-    [self addGestureRecognizer:lp];
     return self;
 }
 - (void)tick:(CADisplayLink *)l {
@@ -241,22 +240,36 @@ static volatile BOOL gSkipMode;   // SKIP button: when ON, holding the screen au
     self.layer.contents = (__bridge id)img;
     CGImageRelease(img); CGDataProviderRelease(dp);
 }
-- (void)onLongPress:(UILongPressGestureRecognizer *)g {
-    if (g.state == UIGestureRecognizerStateBegan) {
-        if (video_is_playing()) tmu_input_key_tap(27, 8);        // hold during a video = skip it (same as the ESC button)
-        else if (gSkipMode) [self startAutoClick];                // SKIP ON: hold = keep clicking (dialogue: finish text, next line, ...)
-    } else if (g.state == UIGestureRecognizerStateEnded || g.state == UIGestureRecognizerStateCancelled || g.state == UIGestureRecognizerStateFailed) {
-        [self stopAutoClick];
-    }
+- (void)holdTriggered {   // finger held ~0.45s
+    BOOL vid = video_is_playing();
+    NSLog(@"hold: video=%d skipMode=%d", vid, (int)gSkipMode);
+    if (vid) { tmu_input_key_tap(27, 8); _autoVideo = YES; [self startAutoClick]; }   // video: ESC + clicks, stops by itself when the video ends
+    else if (gSkipMode) { _autoVideo = NO; [self startAutoClick]; }                   // SKIP ON: hold = keep clicking (dialogue)
 }
+/* Auto clicks are paced by the game's own frame counter, so they are seen even when the emulated game runs slowly:
+ * the button stays up for >= 2 game frames, then down for >= 2 game frames, and so on. */
 - (void)startAutoClick {
     [self stopAutoClick];
     int gen = ++_autoGen; __weak GameView *ws = self;
-    _autoTimer = [NSTimer timerWithTimeInterval:0.2 repeats:YES block:^(NSTimer *t) {
+    int fr = 0, hl = 0; unsigned long long ic = 0; unsigned eip = 0; tmu_status(&fr, &hl, &ic, &eip);
+    _acPhase = 1; _acF0 = fr; _acT0 = CACurrentMediaTime();        // the finger is down right now
+    NSLog(@"auto click start (video=%d) frame=%d", (int)_autoVideo, fr);
+    _autoTimer = [NSTimer timerWithTimeInterval:0.02 repeats:YES block:^(NSTimer *t) {
         GameView *sv = ws; if (!sv || gen != sv->_autoGen) { [t invalidate]; return; }
         CGPoint p = sv->_lastPt;
-        tmu_input_mouse((int)p.x, (int)p.y, 0);                  // release ...
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 90 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ if (gen == sv->_autoGen) tmu_input_mouse((int)p.x, (int)p.y, 1); });   // ... and press again = one click
+        if (sv->_autoVideo) {
+            if (!video_is_playing()) {                               // the video is over: stop here so no click leaks into the next screen
+                NSLog(@"auto click: video ended, stop");
+                [sv stopAutoClick]; sv->_swallow = YES; tmu_input_mouse((int)p.x, (int)p.y, 0); return;
+            }
+            tmu_input_key_tap(27, 8);
+        }
+        int f = 0, h = 0; unsigned long long i2 = 0; unsigned e2 = 0; tmu_status(&f, &h, &i2, &e2);
+        double now = CACurrentMediaTime();
+        if (now - sv->_acT0 > 0.08 && (f >= sv->_acF0 + 2 || now - sv->_acT0 > 0.5)) {
+            sv->_acPhase = !sv->_acPhase; sv->_acF0 = f; sv->_acT0 = now;
+            tmu_input_mouse((int)p.x, (int)p.y, sv->_acPhase);       // phase 1 = pressed, 0 = released
+        }
     }];
     [[NSRunLoop mainRunLoop] addTimer:_autoTimer forMode:NSRunLoopCommonModes];
 }
@@ -267,10 +280,11 @@ static volatile BOOL gSkipMode;   // SKIP button: when ON, holding the screen au
     CGFloat x = (p.x - ox) / sc, y = (p.y - oy) / sc;
     return CGPointMake(MAX(0, MIN(639, x)), MAX(0, MIN(479, y)));
 }
-- (void)touchesBegan:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { [self stopAutoClick]; _swallow = video_is_playing(); if (_swallow) return; _press++; CGPoint p = [self gamePoint:ts.anyObject]; _lastPt = p; tmu_input_mouse((int)p.x, (int)p.y, 1); }
+- (void)touchesBegan:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { [self stopAutoClick]; _swallow = NO; _press++; _held = YES; int tok = _press; CGPoint p = [self gamePoint:ts.anyObject]; _lastPt = p; tmu_input_mouse((int)p.x, (int)p.y, 1);
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 450 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ if (self->_held && tok == self->_press) [self holdTriggered]; }); }
 - (void)touchesMoved:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { if (_swallow) return; CGPoint p = [self gamePoint:ts.anyObject]; _lastPt = p; tmu_input_mouse((int)p.x, (int)p.y, 1); }
 - (void)releaseTouches:(NSSet<UITouch *> *)ts {
-    [self stopAutoClick];
+    _held = NO; [self stopAutoClick];
     if (_swallow) { _swallow = NO; return; }
     CGPoint p = [self gamePoint:ts.anyObject]; int token = _press;
     tmu_input_mouse((int)p.x, (int)p.y, 1);          // keep the button down briefly so the game's per-frame polling sees it
@@ -301,15 +315,21 @@ static volatile BOOL gSkipMode;   // SKIP button: when ON, holding the screen au
     UIButton *esc = [self makeButton:@"ESC" x:w - 140 action:@selector(onEsc)];
     UIButton *dump = [self makeButton:@"DUMP" x:w - 210 action:@selector(onDump)];
     UIButton *skip = [self makeButton:@"SKIP" x:w - 280 action:@selector(onSkip:)];
+    UIButton *spd = [self makeButton:@"×1" x:w - 350 action:@selector(onSpeed:)];
     self.cdButton = [self makeButton:[NSString stringWithFormat:@"CD%d", tmu_get_cd()] x:w - 70 action:@selector(onCD)];
     gHud = [[UILabel alloc] initWithFrame:CGRectMake(8, 8, 560, 18)];
     gHud.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular]; gHud.textColor = [UIColor whiteColor];
     gHud.backgroundColor = [UIColor colorWithWhite:0 alpha:0.4]; gHud.userInteractionEnabled = NO; [self.view addSubview:gHud];
-    for (UIButton *b in @[skip, dump, esc, self.cdButton]) { CGRect f = b.frame; f.origin.y = 8; b.frame = f; [self.view addSubview:b]; }
+    for (UIButton *b in @[spd, skip, dump, esc, self.cdButton]) { CGRect f = b.frame; f.origin.y = 8; b.frame = f; [self.view addSubview:b]; }
 }
 - (void)onEsc { tmu_input_key_tap(27, 8); }
+- (void)onSpeed:(UIButton *)b {   // turbo: game clock runs 1x -> 2x -> 4x -> 8x -> 1x
+    int n = tmu_get_speed(); n = n >= 8 ? 1 : n * 2; tmu_set_speed(n); NSLog(@"speed x%d", n);
+    [b setTitle:[NSString stringWithFormat:@"×%d", n] forState:UIControlStateNormal];
+    b.backgroundColor = n > 1 ? [UIColor colorWithRed:0.85 green:0.40 blue:0.05 alpha:0.9] : [UIColor colorWithWhite:0 alpha:0.45];
+}
 - (void)onSkip:(UIButton *)b {
-    gSkipMode = !gSkipMode;
+    gSkipMode = !gSkipMode; NSLog(@"SKIP mode %d", (int)gSkipMode);
     [b setTitle:gSkipMode ? @"SKIP✓" : @"SKIP" forState:UIControlStateNormal];
     b.backgroundColor = gSkipMode ? [UIColor colorWithRed:0.10 green:0.45 blue:0.90 alpha:0.85] : [UIColor colorWithWhite:0 alpha:0.45];
 }

@@ -161,8 +161,18 @@ static uint32_t h_MultiByteToWideChar(CPU *c) {
     for (int i = 0; i < n && i < dn; i++) m_wr16(c, dst + 2 * i, c->mem[src + i]);
     return n; }
 static uint32_t h_ExitProcess(CPU *c) { fprintf(stderr, "[ExitProcess %u] after %llu instrs\n", ARG(0), (unsigned long long)c->icount); c->halted = 3; return 0; }
-static uint32_t h_GetTickCount(CPU *c) { (void)c; struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint32_t)(t.tv_sec * 1000 + t.tv_nsec / 1000000); }
-static uint32_t h_QPC(CPU *c) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); uint64_t v = (uint64_t)t.tv_sec * 1000000 + t.tv_nsec / 1000; m_wr32(c, ARG(0), (uint32_t)v); m_wr32(c, ARG(0) + 4, (uint32_t)(v >> 32)); return 1; }
+/* Game clock with a speed multiplier (turbo): the engine's timers, animations and text typing all run N times faster.
+ * guest = g0 + (real - r0) * speed. A speed change requested by the UI is applied here, on the game thread. */
+static volatile int g_speed_req = 1; static int g_speed = 1, g_tinit = 0; static uint32_t g_r0, g_g0;
+static uint32_t real_ms_raw(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint32_t)(t.tv_sec * 1000 + t.tv_nsec / 1000000); }
+static uint32_t guest_ms(void) {
+    uint32_t r = real_ms_raw();
+    if (!g_tinit) { g_tinit = 1; g_r0 = r; g_g0 = r; }
+    if (g_speed_req != g_speed) { g_g0 += (r - g_r0) * (uint32_t)g_speed; g_r0 = r; g_speed = g_speed_req; }
+    return g_g0 + (r - g_r0) * (uint32_t)g_speed;
+}
+static uint32_t h_GetTickCount(CPU *c) { (void)c; return guest_ms(); }
+static uint32_t h_QPC(CPU *c) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); uint64_t v = (uint64_t)guest_ms() * 1000u + (uint64_t)(t.tv_nsec / 1000 % 1000); m_wr32(c, ARG(0), (uint32_t)v); m_wr32(c, ARG(0) + 4, (uint32_t)(v >> 32)); return 1; }
 static uint32_t h_GetSystemTimeAsFileTime(CPU *c) { uint64_t v = 132000000000000000ull; m_wr32(c, ARG(0), (uint32_t)v); m_wr32(c, ARG(0) + 4, (uint32_t)(v >> 32)); return 0; }
 static uint32_t h_GetTimeZoneInformation(CPU *c) { memset(c->mem + ARG(0), 0, 172); return 0; }
 static uint32_t h_GetSystemInfo(CPU *c) { uint32_t p = ARG(0); memset(c->mem + p, 0, 36); m_wr32(c, p + 4, 4096); m_wr32(c, p + 8, 0x10000); m_wr32(c, p + 12, 0x7FFEFFFF); m_wr32(c, p + 20, 1); m_wr32(c, p + 24, 586); m_wr32(c, p + 28, 0x10000); return 0; }
@@ -229,7 +239,7 @@ static uint32_t h_ResumeThread(CPU *c) { Thr *t = thr_of(ARG(0)); if (!t) return
 static uint32_t h_SuspendThread(CPU *c) { Thr *t = thr_of(ARG(0)); if (!t) return 0xFFFFFFFFu; t->suspended = 1; if (t == &thr[cur_thr]) c->yield = 1; return 0; }
 static uint32_t h_TerminateThread(CPU *c) { Thr *t = thr_of(ARG(0)); if (!t) return 0; t->alive = 0; return 1; }
 static uint32_t h_ExitThread(CPU *c) { thr[cur_thr].alive = 0; c->yield = 1; return 0; }
-static uint32_t h_Sleep2(CPU *c) { uint32_t ms = ARG(0); thr[cur_thr].wake = now_ms() + ms; c->yield = 1; return 0; }
+static uint32_t h_Sleep2(CPU *c) { uint32_t ms = ARG(0); if (ms && g_speed > 1) { ms /= (uint32_t)g_speed; if (!ms) ms = 1; } thr[cur_thr].wake = now_ms() + ms; c->yield = 1; return 0; }
 #include "dshow.inc"
 #include "audio.inc"
 #include "dsound.inc"
@@ -492,6 +502,8 @@ void tmu_status(int *frame, int *halted, unsigned long long *icount, unsigned *e
 void tmu_request_dump(void) { dump_req = 1; }
 void tmu_set_cd(int n) { if (n >= 1 && n <= 4) current_cd = n; }
 int  tmu_get_cd(void) { return current_cd; }
+void tmu_set_speed(int n) { if (n < 1) n = 1; if (n > 8) n = 8; g_speed_req = n; }
+int  tmu_get_speed(void) { return g_speed_req; }
 #ifndef TMU_LIB
 int main(int argc, char **argv) { return tmu_main(argc, argv); }
 #endif
