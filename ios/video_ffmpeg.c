@@ -7,6 +7,11 @@
 #include <libavcodec/avcodec.h>
 #include <libswscale/swscale.h>
 #include <libavutil/imgutils.h>
+#include <libswresample/swresample.h>
+#include <libavutil/channel_layout.h>
+#include <libavutil/samplefmt.h>
+#include <stdlib.h>
+#include <string.h>
 
 static AVFormatContext *fc;
 static AVCodecContext *cc;
@@ -71,5 +76,73 @@ int ffv_read(uint16_t *dst, int w, int h) {
             else av_packet_unref(pkt);
         }
     }
+}
+
+/* ---- audio: decode the whole audio track of the .zmp to 16-bit interleaved PCM (cutscene clips are short) ---- */
+#define FFV_AUDIO_MAX (96u * 1024u * 1024u)
+void ffv_audio_free(uint8_t *p) { free(p); }
+
+int ffv_audio(const char *path, uint8_t **out, uint32_t *len, int *ch, int *rate) {
+    int ok = 0; uint8_t *buf = NULL; size_t used = 0, cap = 0;
+    AVFormatContext *afc = NULL; AVCodecContext *acc = NULL; AVPacket *ap = NULL; AVFrame *af = NULL; SwrContext *swr = NULL;
+    AVChannelLayout olay; memset(&olay, 0, sizeof olay);
+    *out = NULL; *len = 0;
+    if (avformat_open_input(&afc, path, NULL, NULL) < 0) { afc = NULL; return 0; }
+    if (avformat_find_stream_info(afc, NULL) < 0) goto done;
+    int as = -1;
+    for (unsigned i = 0; i < afc->nb_streams; i++)
+        if (afc->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) { as = (int)i; break; }
+    if (as < 0) { fprintf(stderr, "  [ffv] no audio stream in %s\n", path); goto done; }
+    AVCodecParameters *par = afc->streams[as]->codecpar;
+    const AVCodec *dec = avcodec_find_decoder(par->codec_id);
+    if (!dec) { fprintf(stderr, "  [ffv] no audio decoder for codec id %d (tag 0x%x) -- enable it in build_ffmpeg.sh\n", (int)par->codec_id, par->codec_tag); goto done; }
+    acc = avcodec_alloc_context3(dec);
+    if (!acc || avcodec_parameters_to_context(acc, par) < 0 || avcodec_open2(acc, dec, NULL) < 0) { fprintf(stderr, "  [ffv] audio decoder open failed (%s)\n", dec->name); goto done; }
+    int inch = acc->ch_layout.nb_channels; if (inch < 1) inch = par->ch_layout.nb_channels; if (inch < 1) inch = 2;
+    int och = inch > 2 ? 2 : inch;
+    int rt = acc->sample_rate > 0 ? acc->sample_rate : par->sample_rate; if (rt < 1000) rt = 22050;
+    av_channel_layout_default(&olay, och);
+    AVChannelLayout ilay; memset(&ilay, 0, sizeof ilay);
+    if (acc->ch_layout.nb_channels > 0) av_channel_layout_copy(&ilay, &acc->ch_layout); else av_channel_layout_default(&ilay, inch);
+    int sr = swr_alloc_set_opts2(&swr, &olay, AV_SAMPLE_FMT_S16, rt, &ilay, acc->sample_fmt, rt, 0, NULL);
+    av_channel_layout_uninit(&ilay);
+    if (sr < 0 || !swr || swr_init(swr) < 0) { fprintf(stderr, "  [ffv] swresample init failed\n"); goto done; }
+    ap = av_packet_alloc(); af = av_frame_alloc(); if (!ap || !af) goto done;
+    int flushing = 0;
+    for (;;) {
+        if (!flushing) {
+            int rr = av_read_frame(afc, ap);
+            if (rr < 0) { avcodec_send_packet(acc, NULL); flushing = 1; }
+            else { if (ap->stream_index == as) avcodec_send_packet(acc, ap); av_packet_unref(ap); }
+        }
+        for (;;) {
+            int r = avcodec_receive_frame(acc, af);
+            if (r < 0) break;
+            int maxo = swr_get_out_samples(swr, af->nb_samples) + 256;
+            size_t need = used + (size_t)maxo * och * 2;
+            if (need > FFV_AUDIO_MAX) { av_frame_unref(af); flushing = 2; break; }
+            if (need > cap) { cap = need * 2; if (cap > FFV_AUDIO_MAX) cap = FFV_AUDIO_MAX; uint8_t *nb = realloc(buf, cap); if (!nb) { av_frame_unref(af); flushing = 2; break; } buf = nb; }
+            uint8_t *dst = buf + used;
+            int n = swr_convert(swr, &dst, maxo, (const uint8_t **)af->extended_data, af->nb_samples);
+            if (n > 0) used += (size_t)n * och * 2;
+            av_frame_unref(af);
+        }
+        if (flushing == 2) break;
+        if (flushing) { /* decoder drained: flush resampler tail */
+            size_t need = used + 8192u * och * 2; if (need <= cap || (buf = realloc(buf, need))) { if (need > cap) cap = need; uint8_t *dst = buf + used; int n = swr_convert(swr, &dst, 8192, NULL, 0); if (n > 0) used += (size_t)n * och * 2; }
+            break;
+        }
+    }
+    if (used > 0) { *out = buf; *len = (uint32_t)used; *ch = och; *rate = rt; buf = NULL; ok = 1;
+        fprintf(stderr, "  [ffv] audio %s %dch %dHz %.1fs\n", dec->name, och, rt, (double)used / (och * 2.0 * rt)); }
+done:
+    free(buf);
+    av_channel_layout_uninit(&olay);
+    if (swr) swr_free(&swr);
+    if (af) av_frame_free(&af);
+    if (ap) av_packet_free(&ap);
+    if (acc) avcodec_free_context(&acc);
+    if (afc) avformat_close_input(&afc);
+    return ok;
 }
 #endif

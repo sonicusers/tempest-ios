@@ -95,7 +95,12 @@ extern int ffv_open(const char *path, int *w, int *h, double *fps);
 extern int ffv_read(uint16_t *dst, int w, int h);
 extern void ffv_close(void);
 static int gFfv = 0;   /* 1 while the current video is decoded directly from the .zmp by FFmpeg */
+extern int ffv_audio(const char *path, uint8_t **out, uint32_t *len, int *ch, int *rate);
+extern void ffv_audio_free(uint8_t *p);
 #endif
+static AVAudioPlayer *gVAud;   /* soundtrack of the video that is currently playing */
+static void video_audio_stop(void) { [gVAud stop]; gVAud = nil; }
+static void video_audio_start(AVAudioPlayer *pl) { video_audio_stop(); if (!pl) return; pl.volume = 1.0f; gVAud = pl; [pl prepareToPlay]; NSLog(@"video audio play=%d duration=%.1fs", [pl play], pl.duration); }
 
 int host_video_open(const char *path, int *w, int *h, double *fps) {
     @autoreleasepool {
@@ -103,7 +108,15 @@ int host_video_open(const char *path, int *w, int *h, double *fps) {
         if (![[NSFileManager defaultManager] fileExistsAtPath:mp4]) {
 #ifdef TMU_FFMPEG
             gFfv = ffv_open(path, w, h, fps);      /* no converted mp4: decode the original .zmp (Indeo 5 AVI) directly */
-            if (gFfv) return 1;
+            if (gFfv) {
+                uint8_t *pcm = NULL; uint32_t plen = 0; int pch = 0, prate = 0;
+                if (ffv_audio(path, &pcm, &plen, &pch, &prate)) {
+                    NSData *wav = make_wav(pcm, plen, pch, prate, 16); ffv_audio_free(pcm);
+                    NSError *ae = nil; AVAudioPlayer *pl = [[AVAudioPlayer alloc] initWithData:wav fileTypeHint:AVFileTypeWAVE error:&ae];
+                    if (pl) video_audio_start(pl); else NSLog(@"video audio open failed: %@", ae);
+                } else NSLog(@"video has no playable audio: %s", path);
+                return 1;
+            }
 #endif
             NSLog(@"no converted video for %s", path); return 0;
         }
@@ -116,6 +129,7 @@ int host_video_open(const char *path, int *w, int *h, double *fps) {
         gVOut = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:t outputSettings:@{ (id)kCVPixelBufferPixelFormatTypeKey : @(kCVPixelFormatType_32BGRA) }];
         [gVReader addOutput:gVOut];
         if (![gVReader startReading]) { gVReader = nil; gVOut = nil; return 0; }
+        { NSError *ae = nil; AVAudioPlayer *pl = [[AVAudioPlayer alloc] initWithContentsOfURL:[NSURL fileURLWithPath:mp4] error:&ae]; if (pl) video_audio_start(pl); }   /* AAC track of the converted mp4 */
         CGSize sz = t.naturalSize; *w = (int)sz.width; *h = (int)sz.height; *fps = t.nominalFrameRate > 1 ? t.nominalFrameRate : 15.0;
         return 1;
     }
@@ -145,6 +159,7 @@ int host_video_read(uint16_t *dst, int w, int h) {
     }
 }
 void host_video_close(void) {
+    video_audio_stop();
 #ifdef TMU_FFMPEG
     if (gFfv) { ffv_close(); gFfv = 0; }
 #endif

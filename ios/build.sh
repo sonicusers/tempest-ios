@@ -13,10 +13,10 @@ COMMON="-arch arm64 -isysroot $SDK -miphoneos-version-min=14.0 -O3 -fno-strict-a
 xcrun clang $COMMON -c ../core/x86.c  -o $OUT/x86.o
 xcrun clang $COMMON -c ../core/main.c -o $OUT/main.o
 FFLAGS=""; FFLINK=""; FFOBJ=""
-if [ -f ffmpeg-ios/lib/libavcodec.a ]; then      # built by ./build_ffmpeg.sh: play .zmp videos directly
+if [ -f ffmpeg-ios/lib/libavcodec.a ] && [ -f ffmpeg-ios/lib/libswresample.a ]; then      # built by ./build_ffmpeg.sh: play .zmp videos directly
   echo "FFmpeg found: enabling direct .zmp playback"
   FFLAGS="-DTMU_FFMPEG -Iffmpeg-ios/include"
-  FFLINK="-Lffmpeg-ios/lib -lavformat -lavcodec -lswscale -lavutil"
+  FFLINK="-Lffmpeg-ios/lib -lavformat -lavcodec -lswscale -lswresample -lavutil"
   xcrun clang $COMMON $FFLAGS -c video_ffmpeg.c -o $OUT/video_ffmpeg.o
   FFOBJ="$OUT/video_ffmpeg.o"
 fi
