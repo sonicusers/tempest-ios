@@ -6,6 +6,16 @@ jobs:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Cache FFmpeg (Indeo 5 decoder)
+        uses: actions/cache@v4
+        with:
+          path: ios/ffmpeg-ios
+          key: ffmpeg-ios-6.1.1-indeo5-v1
+      - name: Build FFmpeg (AVI + Indeo 5 only)
+        run: |
+          chmod +x ios/build_ffmpeg.sh
+          ./ios/build_ffmpeg.sh
+          ls -l ios/ffmpeg-ios/lib
       - name: Build
         run: |
           chmod +x ios/build.sh
