@@ -34,8 +34,8 @@ def main():
     print(f'{len(todo)} videos to convert')
     for i, p in enumerate(todo, 1):
         print(f'[{i}/{len(todo)}] {p}')
-        r = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', p, '-an', '-c:v', 'libx264',
-                            '-pix_fmt', 'yuv420p', '-crf', '18', '-movflags', '+faststart',
+        r = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', p, '-c:v', 'libx264',
+                            '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-crf', '18', '-movflags', '+faststart',
                             '-f', 'mp4', p + '.mp4'])
         if r.returncode != 0:
             print('  failed')

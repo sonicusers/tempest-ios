@@ -107,7 +107,7 @@ static void video_audio_stop(void) { @synchronized (gVAudLock ?: (gVAudLock = [N
 static void video_audio_watch(int gen) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), gAudioQ, ^{
         if (gen != gVAudGen || !gVAud) return;
-        if (CACurrentMediaTime() - gLastVRead > 0.7) { NSLog(@"video audio: no frames requested, stopping"); video_audio_stop(); return; }
+        if (CACurrentMediaTime() - gLastVRead > 1.0) { NSLog(@"video audio: no frames requested for 1s, stopping (video skipped)"); video_audio_stop(); return; }
         video_audio_watch(gen);
     });
 }
@@ -116,7 +116,7 @@ static void video_audio_start(AVAudioPlayer *pl) {
     pl.volume = 1.0f; [pl prepareToPlay];
     int gen;
     @synchronized (gVAudLock) { gVAud = pl; gen = ++gVAudGen; }
-    gLastVRead = CACurrentMediaTime();
+    gLastVRead = CACurrentMediaTime() + 1.5;   /* grace: the first frame may be requested a moment after open */
     NSLog(@"video audio play=%d duration=%.1fs", [pl play], pl.duration);
     video_audio_watch(gen);
 }
@@ -179,6 +179,7 @@ int host_video_read(uint16_t *dst, int w, int h) {
     }
 }
 void host_video_close(void) {
+    NSLog(@"video close -> stop video audio");
     video_audio_stop();
 #ifdef TMU_FFMPEG
     if (gFfv) { ffv_close(); gFfv = 0; }
