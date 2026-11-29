@@ -22,6 +22,7 @@ static void vid_close(void) {
 #endif
     vid.active = 0; }
 static void vid_open(const char *winpath) {
+    if (getenv("TMU_NOVIDEO")) { vid_close(); return; }
     char path[1100]; vid_close(); vid.w = 320; vid.h = 200; vid.fps = 15.0; vid.frame = 0; vid.next_ms = 0;
     if (resolve_path(winpath, path, sizeof path) != 1) { fprintf(stderr, "  [video] not found: %s\n", winpath); return; }
 #ifdef TMU_IOS
@@ -84,8 +85,8 @@ static uint32_t com_dshow(CPU *c, int iface, int idx) {
         case 8: return 0;
     } break;
     }
-    fprintf(stderr, "[DShow unimplemented] %s this=%08x args %08x %08x %08x %08x\n", cur->name, th, ARG(1), ARG(2), ARG(3), ARG(4));
-    c->halted = 3; return 0;
+    { static int nlog = 0; if (nlog++ < 30) fprintf(stderr, "[DShow unimplemented] %s this=%08x args %08x %08x %08x %08x\n", cur->name, th, ARG(1), ARG(2), ARG(3), ARG(4)); }
+    if (!trace_mode) c->halted = 3; return 0;
 }
 /* ---- DirectShow filter graph (CLSID_FilterGraph): generic logging objects, one per interface kind ---- */
 #define IF_GK 8
@@ -160,7 +161,7 @@ static uint32_t com_gk(CPU *c, int kind, int idx) {
     if (kind == 2 && !strcmp(nm, "put_CurrentPosition")) { double s; uint64_t u = (uint64_t)m_rd32(c, th + 0) * 0; (void)u; memcpy(&s, c->mem + c->r[ESP] + 8, 8); music_base = (int64_t)(s * 1e7); music_start = now_ms(); music_complete_sent = 0; return 0; }
     if (kind == 3 && !strcmp(nm, "GetEvent")) { if (music_playing && music_pos() >= music_dur && !music_complete_sent) { music_complete_sent = 1; m_wr32(c, ARG(1), 1); m_wr32(c, ARG(2), 0); m_wr32(c, ARG(3), 0); return 0; } return 0x80004004u; }
     if (kind == 3 && !strcmp(nm, "WaitForCompletion")) { if (music_pos() >= music_dur) { if (ARG(2)) m_wr32(c, ARG(2), 1); return 0; } return 0x80004004u; }
-    fprintf(stderr, "  [Graph] %s::%s(%08x,%08x,%08x)\n", GK_NAME[kind], nm, ARG(1), ARG(2), ARG(3));
+    { static int gcnt[8][32]; if (idx < 32 && gcnt[kind][idx]++ < 8) fprintf(stderr, "  [Graph] %s::%s(%08x,%08x,%08x)\n", GK_NAME[kind], nm, ARG(1), ARG(2), ARG(3)); }
     if (kind == 3 && !strcmp(nm, "GetEvent")) return 0x80004005u;        /* no event pending */
     if (kind == 3 && !strcmp(nm, "WaitForCompletion")) { if (ARG(2)) m_wr32(c, ARG(2), 1); return 0; }
     if (kind == 2 && !strcmp(nm, "get_Duration")) { double d = 60.0; memcpy(c->mem + ARG(1), &d, 8); return 0; }

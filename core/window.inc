@@ -35,7 +35,7 @@ static uint32_t u_PeekMessageA(CPU *c) {
     if (ARG(4) & 1) mq_h = (mq_h + 1) % MQ; return 1;
 }
 static uint32_t u_GetMessageA(CPU *c) {
-    if (mq_h == mq_t) { c->halted = 3; fprintf(stderr, "[GetMessageA with empty queue -> stop]\n"); return 1; }
+    if (mq_h == mq_t) { uint32_t m0 = ARG(0); memset(c->mem + m0, 0, 28); m_wr32(c, m0, hwnd_cur); struct timespec ts = { 0, 2000000 }; nanosleep(&ts, NULL); return 1; }
     uint32_t m = ARG(0); memset(c->mem + m, 0, 28);
     m_wr32(c, m, hwnd_cur); m_wr32(c, m + 4, mq[mq_h].msg); m_wr32(c, m + 8, mq[mq_h].w); m_wr32(c, m + 12, mq[mq_h].l);
     mq_h = (mq_h + 1) % MQ; return 1;

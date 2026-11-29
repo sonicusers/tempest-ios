@@ -70,8 +70,8 @@ static uint32_t com_ds(CPU *c, int iface, int idx) {
         case 19: return 0;
         case 20: return 0;
     } }
-    fprintf(stderr, "[DS unimplemented] %s this=%08x args %08x %08x %08x\n", cur->name, th, ARG(1), ARG(2), ARG(3));
-    c->halted = 3; return 0;
+    { static int nlog = 0; if (nlog++ < 30) fprintf(stderr, "[DS unimplemented] %s this=%08x args %08x %08x %08x\n", cur->name, th, ARG(1), ARG(2), ARG(3)); }
+    if (!trace_mode) c->halted = 3; return 0;
 }
 static uint32_t h_DirectSoundCreate(CPU *c) {
     ds_build(c); if (!ds_obj) ds_obj = obj_new(c, IF_DS, 0); m_wr32(c, ARG(1), ds_obj); fprintf(stderr, "  [DirectSoundCreate] -> %08x\n", ds_obj); return 0;

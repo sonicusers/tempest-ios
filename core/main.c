@@ -21,6 +21,7 @@
 #define RET_MAGIC  0x2F0FFFF0u
 
 static CPU cpu;
+static int trace_mode;
 static uint32_t heap_ptr = HEAP_BASE;
 static uint32_t last_error = 0;
 static uint32_t tls_next = 0, tls_val[64];
@@ -307,7 +308,7 @@ static void hle_dispatch(CPU *c) {
     if (!im->known && trace_mode) {
         int na = -1;
         for (int i = 0; SN[i].name; i++) { const char *n = SN[i].name; if (name_match(im->name, n) || (im->name[0]=='_' && im->name[1]=='_' && !strcmp(im->name+1, n))) { na = SN[i].nargs; break; } }
-        fprintf(stderr, "[trace] %s(%08x,%08x,%08x,%08x)%s\n", im->name, ARG(0), ARG(1), ARG(2), ARG(3), na < 0 ? " ??args" : "");
+        { static int tcnt[STUB_MAX]; if (tcnt[idx]++ < 5) fprintf(stderr, "[trace] %s(%08x,%08x,%08x,%08x)%s\n", im->name, ARG(0), ARG(1), ARG(2), ARG(3), na < 0 ? " ??args" : ""); }
         if (na < 0) { c->halted = 3; return; }
         uint32_t ret = m_rd32(c, c->r[ESP]); c->r[EAX] = 0; c->r[ESP] += 4 + 4 * na; c->eip = ret; return;
     }
@@ -440,6 +441,7 @@ int tmu_main(int argc, char **argv) {
     fprintf(stderr, "loaded dllmain.dll base=%08x entry=%08x _DoGameMain=%08x imports=%d\n", base, entry, do_main, nimps);
     int unk = 0; for (int i = 0; i < nimps; i++) if (!imps[i].known) unk++;
     fprintf(stderr, "imports unimplemented so far: %d / %d\n", unk, nimps);
+    for (int i = 0; i < nimps; i++) if (!imps[i].known) fprintf(stderr, "  unimplemented: %s!%s\n", imps[i].dll, imps[i].name);
 
     uint32_t a1[3] = {base, 1, 0};
     call_guest(entry, 3, a1, budget);
@@ -460,6 +462,7 @@ const uint32_t *tmu_framebuffer(int *seq) { *seq = tmu_fb_seq; return tmu_fb; }
 void tmu_input_mouse(int x, int y, int down) { mouse_x = x; mouse_y = y; keys[1] = down ? 1 : 0; }
 void tmu_input_key(int vk, int down) { keys[vk & 255] = down ? 1 : 0; }
 void tmu_input_key_tap(int vk, int polls) { keys[vk & 255] = 1; tap[vk & 255] = polls ? polls : 6; }
+void tmu_status(int *frame, int *halted, unsigned long long *icount, unsigned *eip) { *frame = frame_no; *halted = cpu.halted; *icount = cpu.icount; *eip = cpu.eip; }
 void tmu_set_cd(int n) { if (n >= 1 && n <= 4) current_cd = n; }
 int  tmu_get_cd(void) { return current_cd; }
 #ifndef TMU_LIB

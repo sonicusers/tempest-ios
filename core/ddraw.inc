@@ -39,6 +39,7 @@ static uint32_t obj_new(CPU *c, int iface, int host) {
 static Surf *S(CPU *c, uint32_t obj) { return &surfs[m_rd32(c, obj + 8)]; }
 
 static uint32_t now_ms(void);
+void nat_report_ext(void);
 uint32_t tmu_fb[640 * 480]; volatile int tmu_fb_seq = 0;
 static int frame_no = 0, dumped = 0;
 static uint32_t pix_rgba(CPU *c, Surf *s, uint32_t v) {
@@ -49,6 +50,9 @@ static uint32_t pix_rgba(CPU *c, Surf *s, uint32_t v) {
 void input_tick(int frame);
 static void present(CPU *c, Surf *s) {
     frame_no++; input_tick(frame_no);
+    { static int pf = -1, pt = -1; if (pf < 0) { pf = getenv("TMU_PROF_FROM") ? atoi(getenv("TMU_PROF_FROM")) : 0; pt = getenv("TMU_PROF_TO") ? atoi(getenv("TMU_PROF_TO")) : 0; }
+      if (pf && frame_no == pf) c->prof = 1;
+      if (pt && frame_no == pt) { if (c->prof) cpu_prof_dump(); nat_report_ext(); exit(0); } }
     if (s->primary) { int bp = s->bpp / 8; uint32_t ww = s->w < 640 ? s->w : 640, hh = s->h < 480 ? s->h : 480;
         for (uint32_t y = 0; y < hh; y++) { uint32_t a = s->buf + y * s->pitch;
             for (uint32_t x = 0; x < ww; x++, a += bp) { uint32_t v = bp == 1 ? m_rd8(c, a) : bp == 2 ? m_rd16(c, a) : m_rd32(c, a); tmu_fb[y * 640 + x] = pix_rgba(c, s, v); } }
@@ -180,8 +184,8 @@ static uint32_t com_call(CPU *c) {
         case 4: for (uint32_t k = 0; k < ARG(3); k++) m_wr32(c, ARG(4) + 4 * k, p->col[(ARG(2) + k) & 255]); return 0;
         case 6: for (uint32_t k = 0; k < ARG(3); k++) p->col[(ARG(2) + k) & 255] = m_rd32(c, ARG(4) + 4 * k); return 0;
     } } else if (iface == IF_CLIP) { switch (idx) { case 8: case 5: case 7: return 0; } }
-    fprintf(stderr, "[COM unimplemented] %s  this=%08x args %08x %08x %08x %08x (instrs=%llu)\n", cur->name, th, ARG(1), ARG(2), ARG(3), ARG(4), (unsigned long long)c->icount);
-    c->halted = 3; return 0;
+    { static int nlog = 0; if (nlog++ < 30) fprintf(stderr, "[COM unimplemented] %s  this=%08x args %08x %08x %08x %08x (instrs=%llu)\n", cur->name, th, ARG(1), ARG(2), ARG(3), ARG(4), (unsigned long long)c->icount); }
+    if (!trace_mode) c->halted = 3; return 0;
 }
 static uint32_t h_DirectDrawCreate(CPU *c) {
     vt[IF_DD] = build_vtable(c, IF_DD, 24, DDN, DDA, 40); vt[IF_SURF] = build_vtable(c, IF_SURF, 36, SFN, SFA, 48);

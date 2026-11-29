@@ -13,6 +13,8 @@ extern void tmu_input_mouse(int x, int y, int down);
 extern void tmu_input_key_tap(int vk, int polls);
 extern void tmu_set_cd(int n);
 extern int tmu_get_cd(void);
+extern void tmu_status(int *frame, int *halted, unsigned long long *icount, unsigned *eip);
+static UILabel *gHud;
 
 #pragma mark - audio
 
@@ -132,6 +134,12 @@ static void release_buf(void *info, const void *data, size_t size) { free((void 
     return self;
 }
 - (void)tick:(CADisplayLink *)l {
+    static int ticks = 0; static unsigned long long lastIc = 0;
+    if (++ticks % 30 == 0 && gHud) {
+        int fr, hl; unsigned long long ic; unsigned eip; tmu_status(&fr, &hl, &ic, &eip);
+        gHud.text = [NSString stringWithFormat:@" frame %d  %.1f Minstr/s  eip %08x  vm:%@ ", fr, (double)(ic - lastIc) / 1e6, eip, hl ? @"STOPPED" : @"running"];
+        lastIc = ic;
+    }
     int seq; const uint32_t *fb = tmu_framebuffer(&seq);
     if (seq == _lastSeq || seq == 0) return;
     _lastSeq = seq;
@@ -178,6 +186,9 @@ static void release_buf(void *info, const void *data, size_t size) { free((void 
     CGFloat w = self.view.bounds.size.width;
     UIButton *esc = [self makeButton:@"ESC" x:w - 140 action:@selector(onEsc)];
     self.cdButton = [self makeButton:[NSString stringWithFormat:@"CD%d", tmu_get_cd()] x:w - 70 action:@selector(onCD)];
+    gHud = [[UILabel alloc] initWithFrame:CGRectMake(8, 8, 360, 18)];
+    gHud.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular]; gHud.textColor = [UIColor whiteColor];
+    gHud.backgroundColor = [UIColor colorWithWhite:0 alpha:0.4]; gHud.userInteractionEnabled = NO; [self.view addSubview:gHud];
     for (UIButton *b in @[esc, self.cdButton]) { CGRect f = b.frame; f.origin.y = 8; b.frame = f; [self.view addSubview:b]; }
 }
 - (void)onEsc { tmu_input_key_tap(27, 8); }
@@ -207,12 +218,21 @@ static NSString *FindGameRoot(void) {
     return nil;
 }
 
+static void HandleUncaught(NSException *e) { fprintf(stderr, "UNCAUGHT EXCEPTION: %s\n%s\n", e.description.UTF8String, e.callStackSymbols.description.UTF8String); fflush(stderr); }
+
 @interface AppDelegate : UIResponder <UIApplicationDelegate>
 @property (nonatomic, strong) UIWindow *window;
 @end
 @implementation AppDelegate
 - (UIInterfaceOrientationMask)application:(UIApplication *)a supportedInterfaceOrientationsForWindow:(UIWindow *)w { return UIInterfaceOrientationMaskLandscape; }
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)opts {
+    {   // diagnostics: everything the engine prints goes to Documents/tmu_log.txt (visible in the Files app)
+        NSString *d0 = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+        freopen([d0 stringByAppendingPathComponent:@"tmu_log.txt"].fileSystemRepresentation, "w", stderr);
+        setvbuf(stderr, NULL, _IOLBF, 0);
+        NSSetUncaughtExceptionHandler(&HandleUncaught);
+        fprintf(stderr, "Tempest iOS %s, build %s %s\n", [[[UIDevice currentDevice] systemVersion] UTF8String], __DATE__, __TIME__);
+    }
     setenv("TMU_TRACE", "1", 1);                       // keep going when an unimplemented Win32 call is hit
     audio_init();
     app.idleTimerDisabled = YES;
@@ -229,7 +249,7 @@ static NSString *FindGameRoot(void) {
     } else {
         self.window.rootViewController = [GameVC new];
         char *r = strdup(root.fileSystemRepresentation);
-        NSThread *t = [[NSThread alloc] initWithBlock:^{ char *argv[2] = { "tmu", r }; int rc = tmu_main(2, argv); NSLog(@"tmu_main exited: %d", rc); }];
+        NSThread *t = [[NSThread alloc] initWithBlock:^{ char *argv[2] = { "tmu", r }; int rc = tmu_main(2, argv); fprintf(stderr, "tmu_main exited: %d\n", rc); dispatch_async(dispatch_get_main_queue(), ^{ gHud.text = [NSString stringWithFormat:@" 엔진 종료 rc=%d - tmu_log.txt 확인 ", rc]; }); }];
         t.stackSize = 16 << 20; t.name = @"tempest-vm"; [t start];
     }
     [self.window makeKeyAndVisible];
