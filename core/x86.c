@@ -16,10 +16,31 @@
 
 static jmp_buf jb;
 
+/* ---- fault diagnostics: ring of recent control transfers (kind 1=ret 2=call 3=call[ind] 4=jmp[ind] 5=leave) ---- */
+typedef struct { uint8_t kind; uint32_t from, to, esp; } XferRec;
+static XferRec xf_ring[128]; static unsigned xf_n = 0;
+#define XF(k, f, t, sp) do { XferRec *_x = &xf_ring[xf_n++ & 127]; _x->kind = (k); _x->from = (f); _x->to = (t); _x->esp = (sp); } while (0)
+static void fault_context(CPU *c) {
+    fprintf(stderr, "[FAULT-CTX] EAX=%08x ECX=%08x EDX=%08x EBX=%08x ESP=%08x EBP=%08x ESI=%08x EDI=%08x FL=%03x\n",
+            c->r[0], c->r[1], c->r[2], c->r[3], c->r[4], c->r[5], c->r[6], c->r[7], c->eflags);
+    fprintf(stderr, "[FAULT-CTX] memsz=%08x  stack@ESP:", c->memsz);
+    for (int i = 0; i < 8; i++) fprintf(stderr, " %08x", m_rd32(c, c->r[ESP] + 4 * i));
+    fprintf(stderr, "\n[FAULT-CTX] stack@EBP:");
+    for (int i = 0; i < 8; i++) fprintf(stderr, " %08x", m_rd32(c, c->r[EBP] + 4 * i));
+    fprintf(stderr, "\n[FAULT-CTX] last control transfers (oldest first; 1=ret 2=call 3=call[ind] 4=jmp[ind] 5=leave):\n");
+    for (int i = 64; i >= 1; i--) {
+        if (xf_n < (unsigned)i) continue;
+        XferRec *x = &xf_ring[(xf_n - i) & 127];
+        fprintf(stderr, "  k%d %08x -> %08x  esp=%08x\n", x->kind, x->from, x->to, x->esp);
+    }
+    fflush(stderr);
+}
+
 static void fault(CPU *c, uint32_t a, const char *what) {
     fprintf(stderr, "[FAULT] %s addr=%08x eip=%08x (opcode bytes:", what, a, c->eip0);
     for (int i = 0; i < 8; i++) fprintf(stderr, " %02x", m_rd8(c, c->eip0 + i));
     fprintf(stderr, ")\n");
+    fault_context(c);
     c->halted = 2; c->fault_addr = a;
     longjmp(jb, 1);
 }
@@ -447,15 +468,15 @@ static void step(CPU *c) {
     case 0xC0: case 0xC1: { int sz = op == 0xC0 ? 1 : osz; modrm(c, &m, segb); uint32_t v = get_rm(c, &m, sz); int n = f8(c); set_rm(c, &m, shift(c, m.reg, v, n, sz), sz); return; }
     case 0xD0: case 0xD1: { int sz = op == 0xD0 ? 1 : osz; modrm(c, &m, segb); uint32_t v = get_rm(c, &m, sz); set_rm(c, &m, shift(c, m.reg, v, 1, sz), sz); return; }
     case 0xD2: case 0xD3: { int sz = op == 0xD2 ? 1 : osz; modrm(c, &m, segb); uint32_t v = get_rm(c, &m, sz); set_rm(c, &m, shift(c, m.reg, v, c->r[ECX] & 0xFF, sz), sz); return; }
-    case 0xC2: { uint16_t n = f16(c); c->eip = pop32(c); c->r[ESP] += n; return; }
-    case 0xC3: c->eip = pop32(c); return;
+    case 0xC2: { uint16_t n = f16(c); c->eip = pop32(c); c->r[ESP] += n; XF(1, c->eip0, c->eip, c->r[ESP]); return; }
+    case 0xC3: c->eip = pop32(c); XF(1, c->eip0, c->eip, c->r[ESP]); return;
     case 0xC6: case 0xC7: { int sz = op == 0xC6 ? 1 : osz; modrm(c, &m, segb); uint32_t imm = sz == 4 ? f32(c) : sz == 2 ? f16(c) : f8(c); set_rm(c, &m, imm, sz); return; }
-    case 0xC9: c->r[ESP] = c->r[EBP]; c->r[EBP] = pop32(c); return;
+    case 0xC9: c->r[ESP] = c->r[EBP]; c->r[EBP] = pop32(c); XF(5, c->eip0, c->r[EBP], c->r[ESP]); return;
     case 0xCC: fault(c, 0, "int3"); return;
     case 0xD8 ... 0xDF: fpu(c, op, segb); return;
     case 0xE0: case 0xE1: case 0xE2: { int8_t d = (int8_t)f8(c); c->r[ECX]--; int zf = (c->eflags & ZF) != 0; int t = c->r[ECX] != 0; if (op == 0xE0) t = t && !zf; else if (op == 0xE1) t = t && zf; if (t) c->eip += d; return; }
     case 0xE3: { int8_t d = (int8_t)f8(c); if (c->r[ECX] == 0) c->eip += d; return; }
-    case 0xE8: { uint32_t d = f32(c); push32(c, c->eip); c->eip += d; return; }
+    case 0xE8: { uint32_t d = f32(c); push32(c, c->eip); c->eip += d; XF(2, c->eip0, c->eip, c->r[ESP]); return; }
     case 0xE9: { uint32_t d = f32(c); c->eip += d; return; }
     case 0xEB: { int8_t d = (int8_t)f8(c); c->eip += d; return; }
     case 0xF5: c->eflags ^= CF; return;
@@ -469,8 +490,8 @@ static void step(CPU *c) {
         modrm(c, &m, segb);
         switch (m.reg) {
         case 0: case 1: { uint32_t v = get_rm(c, &m, osz), cf = c->eflags & CF; uint32_t r = alu(c, m.reg ? 5 : 0, v, 1, osz); c->eflags = (c->eflags & ~CF) | cf; set_rm(c, &m, r, osz); return; }
-        case 2: { uint32_t t = get_rm(c, &m, 4); push32(c, c->eip); c->eip = t; return; }
-        case 4: c->eip = get_rm(c, &m, 4); return;
+        case 2: { uint32_t t = get_rm(c, &m, 4); push32(c, c->eip); c->eip = t; XF(3, c->eip0, t, c->r[ESP]); return; }
+        case 4: c->eip = get_rm(c, &m, 4); XF(4, c->eip0, c->eip, c->r[ESP]); return;
         case 6: { uint32_t v = get_rm(c, &m, 4); push32(c, v); return; }
         default: fault(c, 0, "bad FF group"); }
         return; }
