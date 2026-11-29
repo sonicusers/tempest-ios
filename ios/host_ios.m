@@ -11,6 +11,7 @@ extern int tmu_main(int argc, char **argv);
 extern const uint32_t *tmu_framebuffer(int *seq);
 extern void tmu_input_mouse(int x, int y, int down);
 extern void tmu_input_key_tap(int vk, int polls);
+extern void tmu_input_key(int vk, int down);
 extern void tmu_set_cd(int n);
 extern int tmu_get_cd(void);
 extern void tmu_set_speed(int n);
@@ -205,12 +206,12 @@ static volatile BOOL gSkipMode;   // SKIP button: when ON, holding the screen au
 @interface GameView : UIView
 @end
 @implementation GameView {
-    CGColorSpaceRef _cs; int _lastSeq; CADisplayLink *_link; int _press; BOOL _swallow; CGPoint _lastPt; NSTimer *_autoTimer; int _autoGen; BOOL _autoVideo; BOOL _held; int _acPhase, _acF0; double _acT0;   // _swallow: touch started during a video; keep it away from the game
+    CGColorSpaceRef _cs; int _lastSeq; CADisplayLink *_link; int _press; BOOL _swallow; CGPoint _lastPt; NSTimer *_autoTimer; int _autoGen; BOOL _autoVideo; BOOL _held; int _acPhase, _acF0; double _acT0; int _fingers; BOOL _two;   // _swallow: touch started during a video; keep it away from the game
 }
 - (instancetype)initWithFrame:(CGRect)f {
     self = [super initWithFrame:f];
     self.backgroundColor = [UIColor blackColor];
-    self.multipleTouchEnabled = NO;
+    self.multipleTouchEnabled = YES;   // two-finger tap = right click
     self.layer.contentsGravity = kCAGravityResizeAspect;
     self.layer.magnificationFilter = kCAFilterNearest;
     _cs = CGColorSpaceCreateDeviceRGB();
@@ -280,9 +281,45 @@ static volatile BOOL gSkipMode;   // SKIP button: when ON, holding the screen au
     CGFloat x = (p.x - ox) / sc, y = (p.y - oy) / sc;
     return CGPointMake(MAX(0, MIN(639, x)), MAX(0, MIN(479, y)));
 }
-- (void)touchesBegan:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { [self stopAutoClick]; _swallow = NO; _press++; _held = YES; int tok = _press; CGPoint p = [self gamePoint:ts.anyObject]; _lastPt = p; tmu_input_mouse((int)p.x, (int)p.y, 1);
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 450 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ if (self->_held && tok == self->_press) [self holdTriggered]; }); }
-- (void)touchesMoved:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { if (_swallow) return; CGPoint p = [self gamePoint:ts.anyObject]; _lastPt = p; tmu_input_mouse((int)p.x, (int)p.y, 1); }
+- (CGPoint)centerOf:(NSSet<UITouch *> *)ts {
+    CGFloat x = 0, y = 0; int n = 0;
+    for (UITouch *t in ts) { CGPoint q = [self gamePoint:t]; x += q.x; y += q.y; n++; }
+    return n ? CGPointMake(x / n, y / n) : _lastPt;
+}
+/* Right mouse button (VK_RBUTTON = 2): the game polls it like the left one. Held until the game has seen >= 2 frames. */
+- (void)rightClickAt:(CGPoint)p {
+    NSLog(@"right click (two-finger tap)");
+    tmu_input_mouse((int)p.x, (int)p.y, 0);
+    tmu_input_key(2, 1);
+    int fr = 0, hl = 0; unsigned long long ic = 0; unsigned eip = 0; tmu_status(&fr, &hl, &ic, &eip);
+    double t0 = CACurrentMediaTime(); int f0 = fr;
+    NSTimer *tm = [NSTimer timerWithTimeInterval:0.02 repeats:YES block:^(NSTimer *t) {
+        int f = 0, h = 0; unsigned long long i2 = 0; unsigned e2 = 0; tmu_status(&f, &h, &i2, &e2);
+        double now = CACurrentMediaTime();
+        if (now - t0 > 0.1 && (f >= f0 + 2 || now - t0 > 0.5)) { tmu_input_key(2, 0); [t invalidate]; }
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:tm forMode:NSRunLoopCommonModes];
+}
+- (void)touchesBegan:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e {
+    _fingers += (int)ts.count;
+    [self stopAutoClick];
+    if (_fingers >= 2) {                                   // a second finger lands: this is a right click, not a left click
+        _two = YES; _held = NO; _press++;                  // _press++ cancels the pending left press and the hold timer
+        CGPoint c = [self centerOf:[e touchesForView:self]]; _lastPt = c;
+        [self rightClickAt:c];
+        return;
+    }
+    _two = NO; _swallow = NO; _press++; _held = YES; int tok = _press;
+    CGPoint p = [self gamePoint:ts.anyObject]; _lastPt = p;
+    // The left press is delayed ~70 ms so that a two-finger tap never sends a stray left click first.
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 70 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (self->_held && !self->_two && tok == self->_press) tmu_input_mouse((int)self->_lastPt.x, (int)self->_lastPt.y, 1); });
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 450 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ if (self->_held && tok == self->_press) [self holdTriggered]; });
+}
+- (void)touchesMoved:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e {
+    if (_swallow || _two) return;
+    CGPoint p = [self gamePoint:ts.anyObject]; _lastPt = p; tmu_input_mouse((int)p.x, (int)p.y, 1);
+}
 - (void)releaseTouches:(NSSet<UITouch *> *)ts {
     _held = NO; [self stopAutoClick];
     if (_swallow) { _swallow = NO; return; }
@@ -290,8 +327,13 @@ static volatile BOOL gSkipMode;   // SKIP button: when ON, holding the screen au
     tmu_input_mouse((int)p.x, (int)p.y, 1);          // keep the button down briefly so the game's per-frame polling sees it
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 90 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ if (token == self->_press) tmu_input_mouse((int)p.x, (int)p.y, 0); });
 }
-- (void)touchesEnded:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { [self releaseTouches:ts]; }
-- (void)touchesCancelled:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { [self releaseTouches:ts]; }
+- (void)fingersUp:(NSSet<UITouch *> *)ts {
+    _fingers -= (int)ts.count; if (_fingers < 0) _fingers = 0;
+    if (_two) { _held = NO; [self stopAutoClick]; if (_fingers == 0) _two = NO; return; }   // end of a two-finger gesture: no left click
+    [self releaseTouches:ts];
+}
+- (void)touchesEnded:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { [self fingersUp:ts]; }
+- (void)touchesCancelled:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { [self fingersUp:ts]; }
 @end
 
 #pragma mark - app
