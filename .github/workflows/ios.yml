@@ -10,7 +10,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ios/ffmpeg-ios
-          key: ffmpeg-ios-6.1.1-indeo5-v1
+          key: ffmpeg-ios-6.1.1-indeo5-audio-v2
       - name: Build FFmpeg (AVI + Indeo 5 only)
         run: |
           chmod +x ios/build_ffmpeg.sh
