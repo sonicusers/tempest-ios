@@ -99,8 +99,27 @@ extern int ffv_audio(const char *path, uint8_t **out, uint32_t *len, int *ch, in
 extern void ffv_audio_free(uint8_t *p);
 #endif
 static AVAudioPlayer *gVAud;   /* soundtrack of the video that is currently playing */
-static void video_audio_stop(void) { [gVAud stop]; gVAud = nil; }
-static void video_audio_start(AVAudioPlayer *pl) { video_audio_stop(); if (!pl) return; pl.volume = 1.0f; gVAud = pl; [pl prepareToPlay]; NSLog(@"video audio play=%d duration=%.1fs", [pl play], pl.duration); }
+static int gVAudGen;           /* bumped on every start/stop so stale watchdogs exit */
+static volatile double gLastVRead;
+static NSObject *gVAudLock;
+static void video_audio_stop(void) { @synchronized (gVAudLock ?: (gVAudLock = [NSObject new])) { gVAudGen++; [gVAud stop]; gVAud = nil; } }
+/* Skipping makes the game simply stop calling for frames; if no frame was read for a while, stop the sound too. */
+static void video_audio_watch(int gen) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 300 * NSEC_PER_MSEC), gAudioQ, ^{
+        if (gen != gVAudGen || !gVAud) return;
+        if (CACurrentMediaTime() - gLastVRead > 0.7) { NSLog(@"video audio: no frames requested, stopping"); video_audio_stop(); return; }
+        video_audio_watch(gen);
+    });
+}
+static void video_audio_start(AVAudioPlayer *pl) {
+    video_audio_stop(); if (!pl) return;
+    pl.volume = 1.0f; [pl prepareToPlay];
+    int gen;
+    @synchronized (gVAudLock) { gVAud = pl; gen = ++gVAudGen; }
+    gLastVRead = CACurrentMediaTime();
+    NSLog(@"video audio play=%d duration=%.1fs", [pl play], pl.duration);
+    video_audio_watch(gen);
+}
 
 int host_video_open(const char *path, int *w, int *h, double *fps) {
     @autoreleasepool {
@@ -135,6 +154,7 @@ int host_video_open(const char *path, int *w, int *h, double *fps) {
     }
 }
 int host_video_read(uint16_t *dst, int w, int h) {
+    gLastVRead = CACurrentMediaTime();
     @autoreleasepool {
 #ifdef TMU_FFMPEG
         if (gFfv) return ffv_read(dst, w, h);
