@@ -127,7 +127,7 @@ static int gk_kind_from_iid(CPU *c, uint32_t iid) {
  * track and releases/stops the old one afterwards; with one shared state, the old graph's Stop() killed the new track.
  * The host has a single music player, owned by the graph that called Run() last; Stop() from any other graph is ignored. */
 typedef struct { int used; uint32_t obj[6]; char path[1100]; int64_t dur, base; uint32_t start; int playing, complete_sent; int vol; uint32_t born; } Graph;
-static Graph graphs[16]; static int music_owner = -1; int tmu_game_vol_db100 = 0;   /* last IBasicAudio::put_Volume (HUD) */
+static Graph graphs[16]; int tmu_game_vol_db100 = 0;   /* last IBasicAudio::put_Volume (HUD) */
 static Graph *gk_graph(CPU *c, uint32_t th) { uint32_t g = m_rd32(c, th + 16); return &graphs[g < 16 ? g : 0]; }
 static int64_t music_pos_g(Graph *g) { int64_t p = g->base + (g->playing ? (int64_t)(now_ms() - g->start) * 10000 : 0); return p > g->dur ? g->dur : p; }
 static void music_load(Graph *g, const char *winpath) {
@@ -157,17 +157,15 @@ static uint32_t com_gk(CPU *c, int kind, int idx) {
     if (idx == 2) return 0;   /* Release is handled in com_call; graphs stay valid so a late call from the engine cannot crash */
     if (!strcmp(nm, "RenderFile") && kind <= 1) { wide_to_ascii(c, ARG(1), buf, sizeof buf); fprintf(stderr, "  [Graph#%d RenderFile] %s  (from %08x)\n", gi, buf, caller); music_load(g, buf); return 0; }
     if (kind == 1 && !strcmp(nm, "Run")) {
-        fprintf(stderr, "  [Graph#%d Run] playing=%d owner=#%d  (from %08x)\n", gi, g->playing, music_owner, caller);
-        if (!g->playing) { g->playing = 1; g->start = now_ms(); if (g->path[0]) { music_owner = gi; host_music_play(g->path, g->dur); } }
+        fprintf(stderr, "  [Graph#%d Run] playing=%d pos=%.2fs  (from %08x)\n", gi, g->playing, g->base / 1e7, caller);
+        if (!g->playing) { g->playing = 1; g->start = now_ms(); if (g->path[0]) host_music_play(gi, g->path, g->dur, g->base); }
         return 0; }
     if (kind == 1 && (!strcmp(nm, "Stop") || !strcmp(nm, "Pause") || !strcmp(nm, "StopWhenReady"))) {
-        int mine = (music_owner == gi);
-        fprintf(stderr, "  [Graph#%d %s] playing=%d owner=#%d %s  (from %08x, t=%.2fs)\n", gi, nm, g->playing, music_owner, mine ? "-> host stop" : "-> ignored (not the current music)", caller, music_pos_g(g) / 1e7);
-        g->base = music_pos_g(g); g->playing = 0;
-        if (mine) { host_music_stop(); music_owner = -1; }
+        fprintf(stderr, "  [Graph#%d %s] playing=%d  (from %08x, t=%.2fs)\n", gi, nm, g->playing, caller, music_pos_g(g) / 1e7);
+        if (g->playing) { g->base = music_pos_g(g); g->playing = 0; host_music_stop(gi); }
         return 0; }
     if (kind == 1 && !strcmp(nm, "GetState")) { if (ARG(2)) m_wr32(c, ARG(2), g->playing ? 2 : 0); return 0; }   /* State_Running / State_Stopped */
-    if (kind == 4 && !strcmp(nm, "put_Volume")) { g->vol = (int)ARG(1); tmu_game_vol_db100 = g->vol; { static int n = 0; if (n++ < 40) fprintf(stderr, "  [Graph#%d put_Volume] %d  (from %08x)\n", gi, g->vol, caller); } return 0; }
+    if (kind == 4 && !strcmp(nm, "put_Volume")) { g->vol = (int)ARG(1); tmu_game_vol_db100 = g->vol; { static int n[16]; if (n[gi]++ < 6) fprintf(stderr, "  [Graph#%d put_Volume] %d  (from %08x)\n", gi, g->vol, caller); } return 0; }
     if (kind == 4 && !strcmp(nm, "get_Volume")) { if (ARG(1)) m_wr32(c, ARG(1), (uint32_t)g->vol); return 0; }
     if (kind == 5 && (!strcmp(nm, "GetStopPosition") || !strcmp(nm, "GetDuration"))) { wr64(c, ARG(1), g->dur); return 0; }
     if (kind == 5 && !strcmp(nm, "GetCurrentPosition")) { wr64(c, ARG(1), music_pos_g(g)); return 0; }
@@ -191,7 +189,7 @@ static uint32_t h_CoCreateInstance_ds(CPU *c) {
     if (m_rd32(c, ARG(0)) == 0xe436ebb3u) {
         gk_build(c);
         int gi = -1; for (int i = 0; i < 16; i++) if (!graphs[i].used) { gi = i; break; }
-        if (gi < 0) { gi = 0; for (int i = 1; i < 16; i++) if (graphs[i].born < graphs[gi].born && i != music_owner) gi = i; if (gi == music_owner) gi = 1; }   /* recycle the oldest */
+        if (gi < 0) { gi = 0; for (int i = 1; i < 16; i++) if (graphs[i].born < graphs[gi].born && !graphs[i].playing) gi = i; }   /* recycle the oldest */
         memset(&graphs[gi], 0, sizeof graphs[gi]); graphs[gi].used = 1; graphs[gi].born = now_ms(); graphs[gi].dur = 1000000000LL;
         graphs[gi].obj[0] = gk_obj_new(c, 0, gi);
         fprintf(stderr, "  [CoCreateInstance] FilterGraph -> %08x (graph #%d)\n", graphs[gi].obj[0], gi); m_wr32(c, ARG(4), graphs[gi].obj[0]); return 0;

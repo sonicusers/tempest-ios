@@ -21,7 +21,8 @@ static UILabel *gHud;
 #pragma mark - audio
 
 static dispatch_queue_t gAudioQ;
-static AVAudioPlayer *gMusic;
+static NSMutableDictionary<NSNumber *, AVAudioPlayer *> *gMusic;   // one player per DirectShow graph id
+static BOOL music_any_playing(void) { for (AVAudioPlayer *p in [gMusic allValues]) if (p.isPlaying) return YES; return NO; }
 static NSMutableDictionary<NSNumber *, AVAudioPlayer *> *gSfx;
 
 static void audio_activate(void) {
@@ -34,30 +35,31 @@ static void audio_activate(void) {
 }
 static void audio_init(void) {
     gAudioQ = dispatch_queue_create("tmu.audio", DISPATCH_QUEUE_SERIAL);
-    gSfx = [NSMutableDictionary new];
+    gSfx = [NSMutableDictionary new]; gMusic = [NSMutableDictionary new];
     audio_activate();
     [[NSNotificationCenter defaultCenter] addObserverForName:AVAudioSessionInterruptionNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
         if ([n.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue] == AVAudioSessionInterruptionTypeEnded) {
             audio_activate();
-            dispatch_async(gAudioQ, ^{ [gMusic play]; });
+            dispatch_async(gAudioQ, ^{ for (AVAudioPlayer *p in [gMusic allValues]) [p play]; });
         }
     }];
 }
 
-void host_music_play(const char *path, int64_t dur) {
+void host_music_play(int id, const char *path, int64_t dur, int64_t start) {
     NSString *p = [NSString stringWithUTF8String:path];
     dispatch_async(gAudioQ, ^{
-        [gMusic stop];
+        [gMusic[@(id)] stop]; [gMusic removeObjectForKey:@(id)];
         NSError *e = nil;
         NSData *d = [NSData dataWithContentsOfFile:p options:0 error:&e];
         AVAudioPlayer *pl = d ? [[AVAudioPlayer alloc] initWithData:d fileTypeHint:AVFileTypeWAVE error:&e] : nil;
-        if (!pl) { NSLog(@"music open failed (%@): %@", p.lastPathComponent, e); gMusic = nil; return; }
-        pl.volume = 1.0f; gMusic = pl;
+        if (!pl) { NSLog(@"music open failed (%@): %@", p.lastPathComponent, e); return; }
+        pl.volume = 1.0f; gMusic[@(id)] = pl;
+        if (start > 0) pl.currentTime = (NSTimeInterval)start / 1e7;
         BOOL pre = [pl prepareToPlay], ok = [pl play];
-        NSLog(@"music %@: prepare=%d play=%d duration=%.1fs vol=%.2f", p.lastPathComponent, pre, ok, pl.duration, [AVAudioSession sharedInstance].outputVolume);
+        NSLog(@"music#%d %@: prepare=%d play=%d duration=%.1fs from=%.1fs phone-vol=%.2f", id, p.lastPathComponent, pre, ok, pl.duration, (double)start / 1e7, [AVAudioSession sharedInstance].outputVolume);
     });
 }
-void host_music_stop(void) { dispatch_async(gAudioQ, ^{ NSLog(@"music stop"); [gMusic stop]; gMusic = nil; }); }
+void host_music_stop(int id) { dispatch_async(gAudioQ, ^{ NSLog(@"music#%d stop", id); [gMusic[@(id)] stop]; [gMusic removeObjectForKey:@(id)]; }); }
 
 static NSData *make_wav(const uint8_t *pcm, uint32_t len, int ch, int rate, int bits) {
     NSMutableData *d = [NSMutableData dataWithCapacity:44 + len];
@@ -154,8 +156,7 @@ static void release_buf(void *info, const void *data, size_t size) { free((void 
     static int ticks = 0; static unsigned long long lastIc = 0;
     if (++ticks % 30 == 0 && gHud) {
         int fr, hl; unsigned long long ic; unsigned eip; tmu_status(&fr, &hl, &ic, &eip);
-        AVAudioPlayer *mp = gMusic;
-        gHud.text = [NSString stringWithFormat:@" frame %d  %.1f Minstr/s  eip %08x  vm:%@  bgm:%@ phone-vol:%.2f game-vol:%.0f%% ", fr, (double)(ic - lastIc) / 1e6, eip, hl ? @"STOPPED" : @"running", (mp && mp.isPlaying) ? @"on" : @"off", [AVAudioSession sharedInstance].outputVolume, 100.0 * fmin(1.0, pow(10.0, tmu_game_vol_db100 / 2000.0))];
+        gHud.text = [NSString stringWithFormat:@" frame %d  %.1f Minstr/s  eip %08x  vm:%@  bgm:%@ phone-vol:%.2f game-vol:%.0f%% ", fr, (double)(ic - lastIc) / 1e6, eip, hl ? @"STOPPED" : @"running", music_any_playing() ? @"on" : @"off", [AVAudioSession sharedInstance].outputVolume, 100.0 * fmin(1.0, pow(10.0, tmu_game_vol_db100 / 2000.0))];
         {   // watchdog: the engine burns CPU but nothing is drawn for 3 seconds -> write a state dump to the log
             static int wdFr = -1, stale = 0; static unsigned long long wdIc = 0;
             if (!hl && fr == wdFr && (ic - wdIc) > 50000000ULL) { if (++stale == 3) { tmu_request_dump(); gHud.text = [gHud.text stringByAppendingString:@" HANG? dump->log "]; } } else stale = 0;
