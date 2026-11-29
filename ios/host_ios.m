@@ -23,12 +23,24 @@ static dispatch_queue_t gAudioQ;
 static AVAudioPlayer *gMusic;
 static NSMutableDictionary<NSNumber *, AVAudioPlayer *> *gSfx;
 
+static void audio_activate(void) {
+    AVAudioSession *s = [AVAudioSession sharedInstance];
+    NSError *e = nil;
+    if (![s setCategory:AVAudioSessionCategoryPlayback error:&e]) NSLog(@"audio category error: %@", e);
+    e = nil;
+    if (![s setActive:YES error:&e]) NSLog(@"audio activate error: %@", e);
+    else NSLog(@"audio session active, outputVolume=%.2f", s.outputVolume);
+}
 static void audio_init(void) {
     gAudioQ = dispatch_queue_create("tmu.audio", DISPATCH_QUEUE_SERIAL);
     gSfx = [NSMutableDictionary new];
-    AVAudioSession *s = [AVAudioSession sharedInstance];
-    [s setCategory:AVAudioSessionCategoryPlayback error:nil];
-    [s setActive:YES error:nil];
+    audio_activate();
+    [[NSNotificationCenter defaultCenter] addObserverForName:AVAudioSessionInterruptionNotification object:nil queue:nil usingBlock:^(NSNotification *n) {
+        if ([n.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue] == AVAudioSessionInterruptionTypeEnded) {
+            audio_activate();
+            dispatch_async(gAudioQ, ^{ [gMusic play]; });
+        }
+    }];
 }
 
 void host_music_play(const char *path, int64_t dur) {
@@ -36,12 +48,15 @@ void host_music_play(const char *path, int64_t dur) {
     dispatch_async(gAudioQ, ^{
         [gMusic stop];
         NSError *e = nil;
-        AVAudioPlayer *pl = [[AVAudioPlayer alloc] initWithContentsOfURL:[NSURL fileURLWithPath:p] fileTypeHint:AVFileTypeWAVE error:&e];
-        if (!pl) { NSLog(@"music open failed: %@", e); gMusic = nil; return; }
-        gMusic = pl; [pl prepareToPlay]; [pl play];
+        NSData *d = [NSData dataWithContentsOfFile:p options:0 error:&e];
+        AVAudioPlayer *pl = d ? [[AVAudioPlayer alloc] initWithData:d fileTypeHint:AVFileTypeWAVE error:&e] : nil;
+        if (!pl) { NSLog(@"music open failed (%@): %@", p.lastPathComponent, e); gMusic = nil; return; }
+        pl.volume = 1.0f; gMusic = pl;
+        BOOL pre = [pl prepareToPlay], ok = [pl play];
+        NSLog(@"music %@: prepare=%d play=%d duration=%.1fs vol=%.2f", p.lastPathComponent, pre, ok, pl.duration, [AVAudioSession sharedInstance].outputVolume);
     });
 }
-void host_music_stop(void) { dispatch_async(gAudioQ, ^{ [gMusic stop]; gMusic = nil; }); }
+void host_music_stop(void) { dispatch_async(gAudioQ, ^{ NSLog(@"music stop"); [gMusic stop]; gMusic = nil; }); }
 
 static NSData *make_wav(const uint8_t *pcm, uint32_t len, int ch, int rate, int bits) {
     NSMutableData *d = [NSMutableData dataWithCapacity:44 + len];
@@ -138,7 +153,8 @@ static void release_buf(void *info, const void *data, size_t size) { free((void 
     static int ticks = 0; static unsigned long long lastIc = 0;
     if (++ticks % 30 == 0 && gHud) {
         int fr, hl; unsigned long long ic; unsigned eip; tmu_status(&fr, &hl, &ic, &eip);
-        gHud.text = [NSString stringWithFormat:@" frame %d  %.1f Minstr/s  eip %08x  vm:%@ ", fr, (double)(ic - lastIc) / 1e6, eip, hl ? @"STOPPED" : @"running"];
+        AVAudioPlayer *mp = gMusic;
+        gHud.text = [NSString stringWithFormat:@" frame %d  %.1f Minstr/s  eip %08x  vm:%@  bgm:%@ vol:%.2f ", fr, (double)(ic - lastIc) / 1e6, eip, hl ? @"STOPPED" : @"running", (mp && mp.isPlaying) ? @"on" : @"off", [AVAudioSession sharedInstance].outputVolume];
         {   // watchdog: the engine burns CPU but nothing is drawn for 3 seconds -> write a state dump to the log
             static int wdFr = -1, stale = 0; static unsigned long long wdIc = 0;
             if (!hl && fr == wdFr && (ic - wdIc) > 50000000ULL) { if (++stale == 3) { tmu_request_dump(); gHud.text = [gHud.text stringByAppendingString:@" HANG? dump->log "]; } } else stale = 0;
@@ -193,7 +209,7 @@ static void release_buf(void *info, const void *data, size_t size) { free((void 
     UIButton *esc = [self makeButton:@"ESC" x:w - 140 action:@selector(onEsc)];
     UIButton *dump = [self makeButton:@"DUMP" x:w - 210 action:@selector(onDump)];
     self.cdButton = [self makeButton:[NSString stringWithFormat:@"CD%d", tmu_get_cd()] x:w - 70 action:@selector(onCD)];
-    gHud = [[UILabel alloc] initWithFrame:CGRectMake(8, 8, 360, 18)];
+    gHud = [[UILabel alloc] initWithFrame:CGRectMake(8, 8, 470, 18)];
     gHud.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular]; gHud.textColor = [UIColor whiteColor];
     gHud.backgroundColor = [UIColor colorWithWhite:0 alpha:0.4]; gHud.userInteractionEnabled = NO; [self.view addSubview:gHud];
     for (UIButton *b in @[dump, esc, self.cdButton]) { CGRect f = b.frame; f.origin.y = 8; b.frame = f; [self.view addSubview:b]; }
@@ -233,6 +249,7 @@ static void HandleUncaught(NSException *e) { fprintf(stderr, "UNCAUGHT EXCEPTION
 @end
 @implementation AppDelegate
 - (UIInterfaceOrientationMask)application:(UIApplication *)a supportedInterfaceOrientationsForWindow:(UIWindow *)w { return UIInterfaceOrientationMaskLandscape; }
+- (void)applicationDidBecomeActive:(UIApplication *)a { audio_activate(); }
 - (BOOL)application:(UIApplication *)app didFinishLaunchingWithOptions:(NSDictionary *)opts {
     {   // diagnostics: everything the engine prints goes to Documents/tmu_log.txt (visible in the Files app)
         NSString *d0 = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
