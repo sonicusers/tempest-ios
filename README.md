@@ -19,7 +19,9 @@ GitHub에 올린 뒤 Actions의 "Build unsigned IPA"를 실행하면 `Tempest-un
 
 ## 게임 데이터 준비
 1. 원본 게임 압축을 풉니다 (`dllmain.dll`, `CD1`~`CD4` 폴더가 보이는 폴더).
-2. 동영상 변환(PC에서): `python3 tools/convert_videos.py <게임 폴더>` (ffmpeg 필요, 59개 파일, 수 분 이내).
+2. 동영상: GitHub Actions 빌드에는 FFmpeg(AVI + Indeo 5 디코더만)가 함께 빌드되어, `.zmp` 원본을 변환 없이 직접 재생합니다
+   (`ios/build_ffmpeg.sh`, `ios/video_ffmpeg.c`). 로컬 빌드는 `./ios/build_ffmpeg.sh`를 먼저 실행하세요. 변환한 `.mp4`가 있으면 그쪽을 우선 사용합니다.
+   (아래 PC 변환은 선택 사항입니다) 동영상 변환(PC에서): `python3 tools/convert_videos.py <게임 폴더>` (ffmpeg 필요, 59개 파일, 수 분 이내).
    변환하지 않으면 동영상은 건너뛰고 게임은 진행됩니다.
 3. iPhone의 Files 앱 → 이 iPhone → Tempest 폴더에 게임 폴더를 복사합니다. 폴더 안에 `dllmain.dll`이 있으면 됩니다
    (`Tempest/dllmain.dll` 또는 `Tempest/Tempest/dllmain.dll` 모두 인식). 전체 약 2.4GB + 변환된 mp4.

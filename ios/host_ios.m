@@ -90,11 +90,23 @@ void host_sfx_stop(uint32_t id) { dispatch_async(gAudioQ, ^{ [gSfx[@(id)] stop];
 
 static AVAssetReader *gVReader;
 static AVAssetReaderTrackOutput *gVOut;
+#ifdef TMU_FFMPEG
+extern int ffv_open(const char *path, int *w, int *h, double *fps);
+extern int ffv_read(uint16_t *dst, int w, int h);
+extern void ffv_close(void);
+static int gFfv = 0;   /* 1 while the current video is decoded directly from the .zmp by FFmpeg */
+#endif
 
 int host_video_open(const char *path, int *w, int *h, double *fps) {
     @autoreleasepool {
         NSString *mp4 = [[NSString stringWithUTF8String:path] stringByAppendingString:@".mp4"];
-        if (![[NSFileManager defaultManager] fileExistsAtPath:mp4]) { NSLog(@"no converted video for %s", path); return 0; }
+        if (![[NSFileManager defaultManager] fileExistsAtPath:mp4]) {
+#ifdef TMU_FFMPEG
+            gFfv = ffv_open(path, w, h, fps);      /* no converted mp4: decode the original .zmp (Indeo 5 AVI) directly */
+            if (gFfv) return 1;
+#endif
+            NSLog(@"no converted video for %s", path); return 0;
+        }
         AVURLAsset *a = [AVURLAsset URLAssetWithURL:[NSURL fileURLWithPath:mp4] options:nil];
         AVAssetTrack *t = [[a tracksWithMediaType:AVMediaTypeVideo] firstObject];
         if (!t) return 0;
@@ -110,6 +122,9 @@ int host_video_open(const char *path, int *w, int *h, double *fps) {
 }
 int host_video_read(uint16_t *dst, int w, int h) {
     @autoreleasepool {
+#ifdef TMU_FFMPEG
+        if (gFfv) return ffv_read(dst, w, h);
+#endif
         if (!gVOut) return 0;
         CMSampleBufferRef sb = [gVOut copyNextSampleBuffer];
         if (!sb) return 0;
@@ -129,7 +144,11 @@ int host_video_read(uint16_t *dst, int w, int h) {
         return 1;
     }
 }
-void host_video_close(void) { [gVReader cancelReading]; gVReader = nil; gVOut = nil; }
+void host_video_close(void) {
+#ifdef TMU_FFMPEG
+    if (gFfv) { ffv_close(); gFfv = 0; }
+#endif
+    [gVReader cancelReading]; gVReader = nil; gVOut = nil; }
 
 #pragma mark - game view
 

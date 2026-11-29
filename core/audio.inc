@@ -19,7 +19,8 @@ static void wave_dump_close(void) {
 static int mmget(uint32_t h) { return (h >= 0x4000 && h < 0x4000 + MAXMM && mm[h - 0x4000].used) ? (int)(h - 0x4000) : -1; }
 static uint32_t w_mmioOpenA(CPU *c) {
     char path[1100]; if (!ARG(0)) return 0;
-    if (resolve_path(STR(ARG(0)), path, sizeof path) != 1) { if (files_log) fprintf(stderr, "  [mmioOpen] not found %s\n", STR(ARG(0))); return 0; }
+    if (resolve_path(STR(ARG(0)), path, sizeof path) != 1) { static int nl = 0; if (nl++ < 60) fprintf(stderr, "  [mmioOpen] NOT FOUND %s\n", STR(ARG(0))); return 0; }
+    { static int nl = 0; if (nl++ < 60) fprintf(stderr, "  [mmioOpen] %s\n", STR(ARG(0))); }
     FILE *f = fopen(path, "rb"); if (!f) return 0;
     for (int i = 0; i < MAXMM; i++) if (!mm[i].used) { mm[i].used = 1; mm[i].f = f; mm[i].pos = 0; mm[i].buf = hp_alloc(c, MMBUF); mm[i].bufoff = 0; mm[i].buflen = 0; if (ARG(1)) m_wr32(c, ARG(1) + 12, 0); return 0x4000 + i; }
     fclose(f); return 0;
@@ -62,7 +63,7 @@ static uint32_t w_mmioAscend(CPU *c) { int i = mmget(ARG(0)); if (i < 0) return 
 
 /* waveOut: accept everything, treat buffers as instantly played */
 static uint32_t w_waveOutOpen(CPU *c) {
-    uint32_t ph = ARG(0), fmt = ARG(2); if (fmt) fprintf(stderr, "  [waveOutOpen] tag=%u ch=%u rate=%u bits=%u flags=%08x\n", m_rd16(c, fmt), m_rd16(c, fmt + 2), m_rd32(c, fmt + 4), m_rd16(c, fmt + 14), ARG(5));
+    uint32_t ph = ARG(0), fmt = ARG(2); if (!fmt) fprintf(stderr, "  [waveOutOpen] fmt=NULL flags=%08x\n", ARG(5)); if (fmt) fprintf(stderr, "  [waveOutOpen] tag=%u ch=%u rate=%u bits=%u flags=%08x\n", m_rd16(c, fmt), m_rd16(c, fmt + 2), m_rd32(c, fmt + 4), m_rd16(c, fmt + 14), ARG(5));
     if (ARG(5) & 0x00040000u) return 0;      /* WAVE_FORMAT_QUERY */
     if (ph) m_wr32(c, ph, 0x5000); return 0; }
 static uint32_t w_waveOutPrepare(CPU *c) { uint32_t h = ARG(1); m_wr32(c, h + 16, m_rd32(c, h + 16) | 2); return 0; }

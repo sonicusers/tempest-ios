@@ -12,10 +12,18 @@ rm -rf "$OUT"; mkdir -p "$APP"
 COMMON="-arch arm64 -isysroot $SDK -miphoneos-version-min=14.0 -O3 -fno-strict-aliasing -w -I../core -DTMU_LIB -DTMU_IOS"
 xcrun clang $COMMON -c ../core/x86.c  -o $OUT/x86.o
 xcrun clang $COMMON -c ../core/main.c -o $OUT/main.o
-xcrun clang $COMMON -fobjc-arc -c host_ios.m -o $OUT/host_ios.o
+FFLAGS=""; FFLINK=""; FFOBJ=""
+if [ -f ffmpeg-ios/lib/libavcodec.a ]; then      # built by ./build_ffmpeg.sh: play .zmp videos directly
+  echo "FFmpeg found: enabling direct .zmp playback"
+  FFLAGS="-DTMU_FFMPEG -Iffmpeg-ios/include"
+  FFLINK="-Lffmpeg-ios/lib -lavformat -lavcodec -lswscale -lavutil"
+  xcrun clang $COMMON $FFLAGS -c video_ffmpeg.c -o $OUT/video_ffmpeg.o
+  FFOBJ="$OUT/video_ffmpeg.o"
+fi
+xcrun clang $COMMON $FFLAGS -fobjc-arc -c host_ios.m -o $OUT/host_ios.o
 
 xcrun clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=14.0 \
-  $OUT/x86.o $OUT/main.o $OUT/host_ios.o \
+  $OUT/x86.o $OUT/main.o $OUT/host_ios.o $FFOBJ $FFLINK \
   -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore \
   -framework AVFoundation -framework CoreMedia -framework CoreVideo -lm \
   -o "$APP/Tempest"

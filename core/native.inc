@@ -109,10 +109,15 @@ static int hk0(CPU *c) { return nat_hook(c, 0); }
 static int hk1(CPU *c) { return nat_hook(c, 1); }
 static int hk2(CPU *c) { return nat_hook(c, 2); }
 static int hk3(CPU *c) { return nat_hook(c, 3); }
+static int hk_sfxtrace(CPU *c) {   /* diagnostics only: log entry into the game's sound-init functions, never handles the call */
+    static int n = 0; if (n++ < 40) fprintf(stderr, "  [sfx-trace] enter %08x ret=%08x args %08x %08x %08x %08x\n", c->eip, m_rd32(c, c->r[ESP]), m_rd32(c, c->r[ESP] + 4), m_rd32(c, c->r[ESP] + 8), m_rd32(c, c->r[ESP] + 12), m_rd32(c, c->r[ESP] + 16));
+    return 0;
+}
 static void nat_init(void) {
     if (getenv("TMU_NONATIVE")) nat_enabled = 0;
     nat_verify = getenv("TMU_VERIFY") != NULL;
     cpu_add_hook(0x10012f80, hk0); cpu_add_hook(0x10037660, hk1); cpu_add_hook(0x100376a0, hk2); cpu_add_hook(0x10037770, hk3);
+    cpu_add_hook(0x10031540, hk_sfxtrace); cpu_add_hook(0x10031600, hk_sfxtrace);
 }
 static void nat_report(void) {
     for (int i = 0; i < 4; i++) if (nat_hooks[i].calls) fprintf(stderr, "  [native] %-20s calls: %lu%s\n", nat_hooks[i].name, nat_hooks[i].calls, nat_verify ? (nat_hooks[i].bad ? "  (MISMATCHES FOUND)" : "  (verified identical)") : "");
