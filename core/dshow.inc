@@ -68,7 +68,8 @@ static uint32_t com_dshow(CPU *c, int iface, int idx) {
         case 4: if (!ms_obj) ms_obj = obj_new(c, IF_MS, 0); m_wr32(c, ARG(2), ms_obj); return 0;
         case 12: case 15: if (idx == 15 && ARG(4)) { if (!ms_obj) ms_obj = obj_new(c, IF_MS, 0); m_wr32(c, ARG(4), ms_obj); } return 0;
         case 16: { char nb[260]; wide_to_ascii(c, ARG(1), nb, sizeof nb); fprintf(stderr, "  [DShow OpenFile] %s\n", nb); vid_open(nb); return 0; }
-        case 6: case 7: case 8: case 11: case 13: case 14: case 18: return 0;
+        case 7: if (ARG(1) == 0) vid_close(); return 0;   /* IAMMultiMediaStream::SetState(STREAMSTATE_STOP): the game skipped/ended the video */
+        case 6: case 8: case 11: case 13: case 14: case 18: return 0;
         case 9: if (ARG(1)) { m_wr32(c, ARG(1), 0); m_wr32(c, ARG(1) + 4, 0); } return 0;
         case 10: return 0;
     } break;
