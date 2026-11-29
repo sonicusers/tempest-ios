@@ -13,6 +13,8 @@ static int dshow_ready = 0;
 /* ---- prototype video backend: pipe frames from ffmpeg (desktop only; iOS needs its own decoder) ---- */
 typedef struct { FILE *pipe; int w, h; double fps; uint32_t next_ms; long frame; int active; } Vid;
 static Vid vid = { NULL, 320, 200, 15.0, 0, 0, 0 };
+volatile int tmu_video_skip_req = 0;
+void tmu_video_skip(void) { tmu_video_skip_req = 1; }
 static uint32_t samp_surface = 0;
 static void vid_close(void) {
 #ifdef TMU_IOS
@@ -23,7 +25,7 @@ static void vid_close(void) {
     vid.active = 0; }
 static void vid_open(const char *winpath) {
     if (getenv("TMU_NOVIDEO")) { vid_close(); return; }
-    char path[1100]; vid_close(); vid.w = 320; vid.h = 200; vid.fps = 15.0; vid.frame = 0; vid.next_ms = 0;
+    char path[1100]; vid_close(); tmu_video_skip_req = 0; vid.w = 320; vid.h = 200; vid.fps = 15.0; vid.frame = 0; vid.next_ms = 0;
     if (resolve_path(winpath, path, sizeof path) != 1) { fprintf(stderr, "  [video] not found: %s\n", winpath); return; }
 #ifdef TMU_IOS
     { int w = 320, h = 200; double f = 15.0; if (host_video_open(path, &w, &h, &f)) { vid.w = w; vid.h = h; vid.fps = f > 1 ? f : 15.0; vid.active = 1; } }
@@ -39,6 +41,7 @@ static void vid_open(const char *winpath) {
 }
 static uint32_t vid_update(CPU *c) {
     if (!vid.active) return 0x40003u;
+    if (tmu_video_skip_req) { tmu_video_skip_req = 0; fprintf(stderr, "  [video] skip requested by host after %ld frames -> end of stream\n", vid.frame); vid_close(); return 0x40003u; }
     uint32_t now = now_ms();
     if (!vid.next_ms) vid.next_ms = now;
     if (!getenv("TMU_FAST") && (int32_t)(vid.next_ms - now) > 0) { uint32_t w = vid.next_ms - now; struct timespec ts = { w / 1000, (long)(w % 1000) * 1000000L }; nanosleep(&ts, NULL); }

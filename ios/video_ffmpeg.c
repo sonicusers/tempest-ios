@@ -19,6 +19,20 @@ static AVPacket *pkt;
 static AVFrame *frm;
 static struct SwsContext *sws;
 static int vs = -1, draining = 0, eof = 0;
+static int64_t riff_end = 0;   /* end of the AVI as declared by its RIFF header; anything after it is leftover garbage (see below) */
+
+/* Some .zmp files (prolo.ZMP) were written over a longer older file and never truncated: after the real AVI (RIFF size) there are
+ * leftover frames/audio of the old version (+22 s of video). Windows/DirectShow stops at the RIFF size, so we do too. Returns 0 = no limit. */
+static int64_t zmp_riff_end(const char *path) {
+    FILE *f = fopen(path, "rb"); if (!f) return 0;
+    uint8_t h[12]; int64_t end = 0;
+    if (fread(h, 1, 12, f) == 12 && !memcmp(h, "RIFF", 4) && !memcmp(h + 8, "AVI ", 4)) {
+        uint32_t sz = h[4] | (h[5] << 8) | (h[6] << 16) | ((uint32_t)h[7] << 24);
+        fseek(f, 0, SEEK_END); long fsz = ftell(f);
+        if ((int64_t)sz + 8 > 0 && (int64_t)sz + 8 + 16 < fsz) end = (int64_t)sz + 8;   /* only when there really is trailing data */
+    }
+    fclose(f); return end;
+}
 
 void ffv_close(void) {
     if (sws) { sws_freeContext(sws); sws = NULL; }
@@ -26,11 +40,13 @@ void ffv_close(void) {
     if (pkt) av_packet_free(&pkt);
     if (cc) avcodec_free_context(&cc);
     if (fc) avformat_close_input(&fc);
-    vs = -1; draining = 0; eof = 0;
+    vs = -1; draining = 0; eof = 0; riff_end = 0;
 }
 
 int ffv_open(const char *path, int *w, int *h, double *fps) {
     ffv_close();
+    riff_end = zmp_riff_end(path);
+    if (riff_end) fprintf(stderr, "  [ffv] %s has data after the AVI end (%lld): ignoring it\n", path, (long long)riff_end);
     if (avformat_open_input(&fc, path, NULL, NULL) < 0) { fc = NULL; fprintf(stderr, "  [ffv] cannot open %s\n", path); return 0; }
     if (avformat_find_stream_info(fc, NULL) < 0) { fprintf(stderr, "  [ffv] no stream info\n"); ffv_close(); return 0; }
     for (unsigned i = 0; i < fc->nb_streams; i++)
@@ -71,6 +87,7 @@ int ffv_read(uint16_t *dst, int w, int h) {
         if (draining) return 0;
         for (;;) {
             int rr = av_read_frame(fc, pkt);
+            if (rr >= 0 && riff_end && pkt->pos >= riff_end) { av_packet_unref(pkt); rr = AVERROR_EOF; }   /* leftover data behind the real AVI */
             if (rr < 0) { avcodec_send_packet(cc, NULL); draining = 1; break; }   /* flush decoder, then drain */
             if (pkt->stream_index == vs) { int sr = avcodec_send_packet(cc, pkt); av_packet_unref(pkt); if (sr >= 0 || sr == AVERROR(EAGAIN)) break; }
             else av_packet_unref(pkt);
@@ -86,6 +103,7 @@ int ffv_audio(const char *path, uint8_t **out, uint32_t *len, int *ch, int *rate
     int ok = 0; uint8_t *buf = NULL; size_t used = 0, cap = 0;
     AVFormatContext *afc = NULL; AVCodecContext *acc = NULL; AVPacket *ap = NULL; AVFrame *af = NULL; SwrContext *swr = NULL;
     AVChannelLayout olay; memset(&olay, 0, sizeof olay);
+    int64_t aend = zmp_riff_end(path);
     *out = NULL; *len = 0;
     if (avformat_open_input(&afc, path, NULL, NULL) < 0) { afc = NULL; return 0; }
     if (avformat_find_stream_info(afc, NULL) < 0) goto done;
@@ -112,6 +130,7 @@ int ffv_audio(const char *path, uint8_t **out, uint32_t *len, int *ch, int *rate
     for (;;) {
         if (!flushing) {
             int rr = av_read_frame(afc, ap);
+            if (rr >= 0 && aend && ap->pos >= aend) { av_packet_unref(ap); rr = AVERROR_EOF; }   /* leftover data behind the real AVI */
             if (rr < 0) { avcodec_send_packet(acc, NULL); flushing = 1; }
             else { if (ap->stream_index == as) avcodec_send_packet(acc, ap); av_packet_unref(ap); }
         }

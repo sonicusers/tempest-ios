@@ -10,3 +10,6 @@ void host_sfx_stop(uint32_t id);
 int  host_video_open(const char *path, int *w, int *h, double *fps);
 int  host_video_read(uint16_t *rgb565, int w, int h);        /* next frame, 1 = got a frame, 0 = end */
 void host_video_close(void);
+/* skip request from the shell: the next IDirectDrawStreamSample::Update of the running video reports end-of-stream */
+extern volatile int tmu_video_skip_req;
+void tmu_video_skip(void);

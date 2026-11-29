@@ -20,6 +20,23 @@ def is_avi(path):
         return False
 
 
+def real_duration(path):
+    """Seconds of the real AVI, or None. prolo.ZMP has ~22 s of leftover data behind the RIFF end that must not be converted."""
+    import struct
+    try:
+        size = os.path.getsize(path)
+        with open(path, 'rb') as f:
+            h = f.read(12 + 12 + 8 + 56)
+        riff_end = struct.unpack('<I', h[4:8])[0] + 8
+        if riff_end + 16 >= size:
+            return None
+        usec, = struct.unpack('<I', h[32:36])
+        frames, = struct.unpack('<I', h[48:52])
+        return usec * frames / 1e6 if usec and frames else None
+    except (OSError, struct.error):
+        return None
+
+
 def main():
     if len(sys.argv) < 2:
         print(__doc__)
@@ -34,7 +51,9 @@ def main():
     print(f'{len(todo)} videos to convert')
     for i, p in enumerate(todo, 1):
         print(f'[{i}/{len(todo)}] {p}')
-        r = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', p, '-c:v', 'libx264',
+        dur = real_duration(p)
+        extra = ['-t', '%.3f' % dur] if dur else []
+        r = subprocess.run(['ffmpeg', '-v', 'error', '-y', '-i', p] + extra + ['-c:v', 'libx264',
                             '-pix_fmt', 'yuv420p', '-c:a', 'aac', '-b:a', '128k', '-crf', '18', '-movflags', '+faststart',
                             '-f', 'mp4', p + '.mp4'])
         if r.returncode != 0:

@@ -127,7 +127,7 @@ static void video_audio_start(AVAudioPlayer *pl) {
 static volatile int gVideoPlaying;   /* set on a successful open, cleared on close */
 static void video_mark_open(void) { gVideoPlaying = 1; gLastVRead = CACurrentMediaTime() + 1.5; }
 /* "Playing" only while the game keeps pulling frames, so a stale flag can never block touches during normal play. */
-static BOOL video_is_playing(void) { return gVideoPlaying && (CACurrentMediaTime() - gLastVRead) < 1.0; }
+static BOOL video_is_playing(void) { return gVideoPlaying && (CACurrentMediaTime() - gLastVRead) < 3.0; }   /* 3 s: long/large videos (prolo.ZMP) can pull frames slowly; a real end/skip clears gVideoPlaying immediately */
 
 int host_video_open(const char *path, int *w, int *h, double *fps) {
     @autoreleasepool {
@@ -244,7 +244,8 @@ static volatile BOOL gSkipMode;   // SKIP button: when ON, holding the screen au
 - (void)holdTriggered {   // finger held ~0.45s
     BOOL vid = video_is_playing();
     NSLog(@"hold: video=%d skipMode=%d", vid, (int)gSkipMode);
-    if (vid) { tmu_input_key_tap(27, 8); _autoVideo = YES; [self startAutoClick]; }   // video: ESC + clicks, stops by itself when the video ends
+    fprintf(stderr, "  [hold] video=%d (open=%d, last frame read %.2fs ago) skipMode=%d\n", (int)vid, (int)gVideoPlaying, CACurrentMediaTime() - gLastVRead, (int)gSkipMode);
+    if (vid) { tmu_video_skip(); tmu_input_key_tap(27, 8); _autoVideo = YES; [self startAutoClick]; }   // video: ESC + clicks, stops by itself when the video ends
     else if (gSkipMode) { _autoVideo = NO; [self startAutoClick]; }                   // SKIP ON: hold = keep clicking (dialogue)
 }
 /* Auto clicks are paced by the game's own frame counter, so they are seen even when the emulated game runs slowly:
@@ -263,7 +264,7 @@ static volatile BOOL gSkipMode;   // SKIP button: when ON, holding the screen au
                 NSLog(@"auto click: video ended, stop");
                 [sv stopAutoClick]; sv->_swallow = YES; tmu_input_mouse((int)p.x, (int)p.y, 0); return;
             }
-            tmu_input_key_tap(27, 8);
+            tmu_video_skip(); tmu_input_key_tap(27, 8);
         }
         int f = 0, h = 0; unsigned long long i2 = 0; unsigned e2 = 0; tmu_status(&f, &h, &i2, &e2);
         double now = CACurrentMediaTime();
