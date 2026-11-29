@@ -198,10 +198,12 @@ void host_video_close(void) {
 
 static void release_buf(void *info, const void *data, size_t size) { free((void *)data); }
 
+static volatile BOOL gSkipMode;   // SKIP button: when ON, holding the screen auto-clicks (fast-forwards dialogue)
+
 @interface GameView : UIView
 @end
 @implementation GameView {
-    CGColorSpaceRef _cs; int _lastSeq; CADisplayLink *_link; int _press; BOOL _swallow;   // _swallow: touch started during a video; keep it away from the game
+    CGColorSpaceRef _cs; int _lastSeq; CADisplayLink *_link; int _press; BOOL _swallow; CGPoint _lastPt; NSTimer *_autoTimer; int _autoGen;   // _swallow: touch started during a video; keep it away from the game
 }
 - (instancetype)initWithFrame:(CGRect)f {
     self = [super initWithFrame:f];
@@ -214,7 +216,7 @@ static void release_buf(void *info, const void *data, size_t size) { free((void 
     _link.preferredFramesPerSecond = 30;
     [_link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
     UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(onLongPress:)];
-    lp.minimumPressDuration = 0.6; lp.allowableMovement = 10000; lp.cancelsTouchesInView = NO;
+    lp.minimumPressDuration = 0.5; lp.allowableMovement = 10000; lp.cancelsTouchesInView = NO;
     [self addGestureRecognizer:lp];
     return self;
 }
@@ -239,18 +241,36 @@ static void release_buf(void *info, const void *data, size_t size) { free((void 
     self.layer.contents = (__bridge id)img;
     CGImageRelease(img); CGDataProviderRelease(dp);
 }
-- (void)onLongPress:(UILongPressGestureRecognizer *)g {   // hold the screen during a video = skip it (same as the ESC button)
-    if (g.state == UIGestureRecognizerStateBegan && video_is_playing()) tmu_input_key_tap(27, 8);
+- (void)onLongPress:(UILongPressGestureRecognizer *)g {
+    if (g.state == UIGestureRecognizerStateBegan) {
+        if (video_is_playing()) tmu_input_key_tap(27, 8);        // hold during a video = skip it (same as the ESC button)
+        else if (gSkipMode) [self startAutoClick];                // SKIP ON: hold = keep clicking (dialogue: finish text, next line, ...)
+    } else if (g.state == UIGestureRecognizerStateEnded || g.state == UIGestureRecognizerStateCancelled || g.state == UIGestureRecognizerStateFailed) {
+        [self stopAutoClick];
+    }
 }
+- (void)startAutoClick {
+    [self stopAutoClick];
+    int gen = ++_autoGen; __weak GameView *ws = self;
+    _autoTimer = [NSTimer timerWithTimeInterval:0.2 repeats:YES block:^(NSTimer *t) {
+        GameView *sv = ws; if (!sv || gen != sv->_autoGen) { [t invalidate]; return; }
+        CGPoint p = sv->_lastPt;
+        tmu_input_mouse((int)p.x, (int)p.y, 0);                  // release ...
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 90 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ if (gen == sv->_autoGen) tmu_input_mouse((int)p.x, (int)p.y, 1); });   // ... and press again = one click
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:_autoTimer forMode:NSRunLoopCommonModes];
+}
+- (void)stopAutoClick { _autoGen++; [_autoTimer invalidate]; _autoTimer = nil; }
 - (CGPoint)gamePoint:(UITouch *)t {
     CGPoint p = [t locationInView:self]; CGSize s = self.bounds.size;
     CGFloat sc = MIN(s.width / 640.0, s.height / 480.0), w = 640 * sc, h = 480 * sc, ox = (s.width - w) / 2, oy = (s.height - h) / 2;
     CGFloat x = (p.x - ox) / sc, y = (p.y - oy) / sc;
     return CGPointMake(MAX(0, MIN(639, x)), MAX(0, MIN(479, y)));
 }
-- (void)touchesBegan:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { _swallow = video_is_playing(); if (_swallow) return; _press++; CGPoint p = [self gamePoint:ts.anyObject]; tmu_input_mouse((int)p.x, (int)p.y, 1); }
-- (void)touchesMoved:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { if (_swallow) return; CGPoint p = [self gamePoint:ts.anyObject]; tmu_input_mouse((int)p.x, (int)p.y, 1); }
+- (void)touchesBegan:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { [self stopAutoClick]; _swallow = video_is_playing(); if (_swallow) return; _press++; CGPoint p = [self gamePoint:ts.anyObject]; _lastPt = p; tmu_input_mouse((int)p.x, (int)p.y, 1); }
+- (void)touchesMoved:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { if (_swallow) return; CGPoint p = [self gamePoint:ts.anyObject]; _lastPt = p; tmu_input_mouse((int)p.x, (int)p.y, 1); }
 - (void)releaseTouches:(NSSet<UITouch *> *)ts {
+    [self stopAutoClick];
     if (_swallow) { _swallow = NO; return; }
     CGPoint p = [self gamePoint:ts.anyObject]; int token = _press;
     tmu_input_mouse((int)p.x, (int)p.y, 1);          // keep the button down briefly so the game's per-frame polling sees it
@@ -280,13 +300,19 @@ static void release_buf(void *info, const void *data, size_t size) { free((void 
     CGFloat w = self.view.bounds.size.width;
     UIButton *esc = [self makeButton:@"ESC" x:w - 140 action:@selector(onEsc)];
     UIButton *dump = [self makeButton:@"DUMP" x:w - 210 action:@selector(onDump)];
+    UIButton *skip = [self makeButton:@"SKIP" x:w - 280 action:@selector(onSkip:)];
     self.cdButton = [self makeButton:[NSString stringWithFormat:@"CD%d", tmu_get_cd()] x:w - 70 action:@selector(onCD)];
     gHud = [[UILabel alloc] initWithFrame:CGRectMake(8, 8, 560, 18)];
     gHud.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular]; gHud.textColor = [UIColor whiteColor];
     gHud.backgroundColor = [UIColor colorWithWhite:0 alpha:0.4]; gHud.userInteractionEnabled = NO; [self.view addSubview:gHud];
-    for (UIButton *b in @[dump, esc, self.cdButton]) { CGRect f = b.frame; f.origin.y = 8; b.frame = f; [self.view addSubview:b]; }
+    for (UIButton *b in @[skip, dump, esc, self.cdButton]) { CGRect f = b.frame; f.origin.y = 8; b.frame = f; [self.view addSubview:b]; }
 }
 - (void)onEsc { tmu_input_key_tap(27, 8); }
+- (void)onSkip:(UIButton *)b {
+    gSkipMode = !gSkipMode;
+    [b setTitle:gSkipMode ? @"SKIP✓" : @"SKIP" forState:UIControlStateNormal];
+    b.backgroundColor = gSkipMode ? [UIColor colorWithRed:0.10 green:0.45 blue:0.90 alpha:0.85] : [UIColor colorWithWhite:0 alpha:0.45];
+}
 - (void)onDump { tmu_request_dump(); }
 - (void)onCD { tmu_set_cd((tmu_get_cd() % 4) + 1); [self.cdButton setTitle:[NSString stringWithFormat:@"CD%d", tmu_get_cd()] forState:UIControlStateNormal]; }
 - (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskLandscape; }
