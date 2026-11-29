@@ -121,6 +121,11 @@ static void video_audio_start(AVAudioPlayer *pl) {
     video_audio_watch(gen);
 }
 
+static volatile int gVideoPlaying;   /* set on a successful open, cleared on close */
+static void video_mark_open(void) { gVideoPlaying = 1; gLastVRead = CACurrentMediaTime() + 1.5; }
+/* "Playing" only while the game keeps pulling frames, so a stale flag can never block touches during normal play. */
+static BOOL video_is_playing(void) { return gVideoPlaying && (CACurrentMediaTime() - gLastVRead) < 1.0; }
+
 int host_video_open(const char *path, int *w, int *h, double *fps) {
     @autoreleasepool {
         NSString *mp4 = [[NSString stringWithUTF8String:path] stringByAppendingString:@".mp4"];
@@ -134,6 +139,7 @@ int host_video_open(const char *path, int *w, int *h, double *fps) {
                     NSError *ae = nil; AVAudioPlayer *pl = [[AVAudioPlayer alloc] initWithData:wav fileTypeHint:AVFileTypeWAVE error:&ae];
                     if (pl) video_audio_start(pl); else NSLog(@"video audio open failed: %@", ae);
                 } else NSLog(@"video has no playable audio: %s", path);
+                video_mark_open();
                 return 1;
             }
 #endif
@@ -150,6 +156,7 @@ int host_video_open(const char *path, int *w, int *h, double *fps) {
         if (![gVReader startReading]) { gVReader = nil; gVOut = nil; return 0; }
         { NSError *ae = nil; AVAudioPlayer *pl = [[AVAudioPlayer alloc] initWithContentsOfURL:[NSURL fileURLWithPath:mp4] error:&ae]; if (pl) video_audio_start(pl); }   /* AAC track of the converted mp4 */
         CGSize sz = t.naturalSize; *w = (int)sz.width; *h = (int)sz.height; *fps = t.nominalFrameRate > 1 ? t.nominalFrameRate : 15.0;
+        video_mark_open();
         return 1;
     }
 }
@@ -180,6 +187,7 @@ int host_video_read(uint16_t *dst, int w, int h) {
 }
 void host_video_close(void) {
     NSLog(@"video close -> stop video audio");
+    gVideoPlaying = 0;
     video_audio_stop();
 #ifdef TMU_FFMPEG
     if (gFfv) { ffv_close(); gFfv = 0; }
@@ -193,7 +201,7 @@ static void release_buf(void *info, const void *data, size_t size) { free((void 
 @interface GameView : UIView
 @end
 @implementation GameView {
-    CGColorSpaceRef _cs; int _lastSeq; CADisplayLink *_link; int _press;
+    CGColorSpaceRef _cs; int _lastSeq; CADisplayLink *_link; int _press; BOOL _swallow;   // _swallow: touch started during a video; keep it away from the game
 }
 - (instancetype)initWithFrame:(CGRect)f {
     self = [super initWithFrame:f];
@@ -205,6 +213,9 @@ static void release_buf(void *info, const void *data, size_t size) { free((void 
     _link = [CADisplayLink displayLinkWithTarget:self selector:@selector(tick:)];
     _link.preferredFramesPerSecond = 30;
     [_link addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+    UILongPressGestureRecognizer *lp = [[UILongPressGestureRecognizer alloc] initWithTarget:self action:@selector(onLongPress:)];
+    lp.minimumPressDuration = 0.6; lp.allowableMovement = 10000; lp.cancelsTouchesInView = NO;
+    [self addGestureRecognizer:lp];
     return self;
 }
 - (void)tick:(CADisplayLink *)l {
@@ -228,15 +239,19 @@ static void release_buf(void *info, const void *data, size_t size) { free((void 
     self.layer.contents = (__bridge id)img;
     CGImageRelease(img); CGDataProviderRelease(dp);
 }
+- (void)onLongPress:(UILongPressGestureRecognizer *)g {   // hold the screen during a video = skip it (same as the ESC button)
+    if (g.state == UIGestureRecognizerStateBegan && video_is_playing()) tmu_input_key_tap(27, 8);
+}
 - (CGPoint)gamePoint:(UITouch *)t {
     CGPoint p = [t locationInView:self]; CGSize s = self.bounds.size;
     CGFloat sc = MIN(s.width / 640.0, s.height / 480.0), w = 640 * sc, h = 480 * sc, ox = (s.width - w) / 2, oy = (s.height - h) / 2;
     CGFloat x = (p.x - ox) / sc, y = (p.y - oy) / sc;
     return CGPointMake(MAX(0, MIN(639, x)), MAX(0, MIN(479, y)));
 }
-- (void)touchesBegan:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { _press++; CGPoint p = [self gamePoint:ts.anyObject]; tmu_input_mouse((int)p.x, (int)p.y, 1); }
-- (void)touchesMoved:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { CGPoint p = [self gamePoint:ts.anyObject]; tmu_input_mouse((int)p.x, (int)p.y, 1); }
+- (void)touchesBegan:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { _swallow = video_is_playing(); if (_swallow) return; _press++; CGPoint p = [self gamePoint:ts.anyObject]; tmu_input_mouse((int)p.x, (int)p.y, 1); }
+- (void)touchesMoved:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { if (_swallow) return; CGPoint p = [self gamePoint:ts.anyObject]; tmu_input_mouse((int)p.x, (int)p.y, 1); }
 - (void)releaseTouches:(NSSet<UITouch *> *)ts {
+    if (_swallow) { _swallow = NO; return; }
     CGPoint p = [self gamePoint:ts.anyObject]; int token = _press;
     tmu_input_mouse((int)p.x, (int)p.y, 1);          // keep the button down briefly so the game's per-frame polling sees it
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 90 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ if (token == self->_press) tmu_input_mouse((int)p.x, (int)p.y, 0); });
