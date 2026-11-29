@@ -234,6 +234,7 @@ static uint32_t h_Sleep2(CPU *c) { uint32_t ms = ARG(0); thr[cur_thr].wake = now
 #include "audio.inc"
 #include "dsound.inc"
 #include "native.inc"
+#include "gdi.inc"
 
 static struct { const char *name; int nargs; hfn fn; } H[] = {
     {"GetVersionExA", 1, h_GetVersionExA}, {"HeapCreate", 3, h_HeapCreate}, {"HeapDestroy", 1, h_ret1},
@@ -269,7 +270,8 @@ static struct { const char *name; int nargs; hfn fn; } H[] = {
     {"TranslateMessage", 1, u_one}, {"MoveWindow", 6, u_one}, {"SetWindowPos", 7, u_one}, {"KillTimer", 2, u_one}, {"DestroyWindow", 1, u_one},
     {"ShowCursor", 1, u_one}, {"GetCursor", 0, u_one}, {"SetCursor", 1, h_ret0}, {"IsIconic", 1, h_ret0}, {"GetAsyncKeyState", 1, u_GetAsyncKeyState},
     {"SetCursorPos", 2, u_one}, {"CallWindowProcA", 5, h_ret0}, {"LoadImageA", 6, h_ret0},
-    {"CreateCompatibleDC", 1, g_handle}, {"SelectObject", 2, g_handle}, {"GetObjectA", 3, h_ret0}, {"StretchBlt", 11, u_one}, {"DeleteDC", 1, u_one}, {"DeleteObject", 1, u_one},
+    {"CreateCompatibleDC", 1, gdi_CreateCompatibleDC}, {"SelectObject", 2, gdi_SelectObject}, {"GetObjectA", 3, gdi_GetObjectA}, {"StretchBlt", 11, gdi_StretchBlt}, {"BitBlt", 9, gdi_BitBlt},
+    {"DeleteDC", 1, gdi_DeleteDC}, {"DeleteObject", 1, gdi_DeleteObject}, {"CreateDIBSection", 6, gdi_CreateDIBSection},
     {"GetLocalTime", 1, t_GetLocalTime},
     {"mmioOpenA", 3, w_mmioOpenA}, {"mmioClose", 2, w_mmioClose}, {"mmioGetInfo", 3, w_mmioGetInfo}, {"mmioSetInfo", 3, w_mmioSetInfo},
     {"mmioAdvance", 3, w_mmioAdvance}, {"mmioSeek", 3, w_mmioSeek}, {"mmioRead", 3, w_mmioRead}, {"mmioDescend", 4, w_mmioDescend}, {"mmioAscend", 3, w_mmioAscend},

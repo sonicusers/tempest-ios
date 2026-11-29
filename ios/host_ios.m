@@ -14,6 +14,7 @@ extern void tmu_input_key_tap(int vk, int polls);
 extern void tmu_set_cd(int n);
 extern int tmu_get_cd(void);
 extern void tmu_request_dump(void);
+extern int tmu_game_vol_db100;
 extern void tmu_status(int *frame, int *halted, unsigned long long *icount, unsigned *eip);
 static UILabel *gHud;
 
@@ -154,7 +155,7 @@ static void release_buf(void *info, const void *data, size_t size) { free((void 
     if (++ticks % 30 == 0 && gHud) {
         int fr, hl; unsigned long long ic; unsigned eip; tmu_status(&fr, &hl, &ic, &eip);
         AVAudioPlayer *mp = gMusic;
-        gHud.text = [NSString stringWithFormat:@" frame %d  %.1f Minstr/s  eip %08x  vm:%@  bgm:%@ vol:%.2f ", fr, (double)(ic - lastIc) / 1e6, eip, hl ? @"STOPPED" : @"running", (mp && mp.isPlaying) ? @"on" : @"off", [AVAudioSession sharedInstance].outputVolume];
+        gHud.text = [NSString stringWithFormat:@" frame %d  %.1f Minstr/s  eip %08x  vm:%@  bgm:%@ phone-vol:%.2f game-vol:%.0f%% ", fr, (double)(ic - lastIc) / 1e6, eip, hl ? @"STOPPED" : @"running", (mp && mp.isPlaying) ? @"on" : @"off", [AVAudioSession sharedInstance].outputVolume, 100.0 * fmin(1.0, pow(10.0, tmu_game_vol_db100 / 2000.0))];
         {   // watchdog: the engine burns CPU but nothing is drawn for 3 seconds -> write a state dump to the log
             static int wdFr = -1, stale = 0; static unsigned long long wdIc = 0;
             if (!hl && fr == wdFr && (ic - wdIc) > 50000000ULL) { if (++stale == 3) { tmu_request_dump(); gHud.text = [gHud.text stringByAppendingString:@" HANG? dump->log "]; } } else stale = 0;
@@ -209,7 +210,7 @@ static void release_buf(void *info, const void *data, size_t size) { free((void 
     UIButton *esc = [self makeButton:@"ESC" x:w - 140 action:@selector(onEsc)];
     UIButton *dump = [self makeButton:@"DUMP" x:w - 210 action:@selector(onDump)];
     self.cdButton = [self makeButton:[NSString stringWithFormat:@"CD%d", tmu_get_cd()] x:w - 70 action:@selector(onCD)];
-    gHud = [[UILabel alloc] initWithFrame:CGRectMake(8, 8, 470, 18)];
+    gHud = [[UILabel alloc] initWithFrame:CGRectMake(8, 8, 560, 18)];
     gHud.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular]; gHud.textColor = [UIColor whiteColor];
     gHud.backgroundColor = [UIColor colorWithWhite:0 alpha:0.4]; gHud.userInteractionEnabled = NO; [self.view addSubview:gHud];
     for (UIButton *b in @[dump, esc, self.cdButton]) { CGRect f = b.frame; f.origin.y = 8; b.frame = f; [self.view addSubview:b]; }

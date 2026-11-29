@@ -33,9 +33,14 @@ GitHub에 올린 뒤 Actions의 "Build unsigned IPA"를 실행하면 `Tempest-un
 ## 문제 진단
 - 화면 좌상단 작은 글씨(HUD): `frame`(그려진 프레임 수), `Minstr/s`(초당 실행 명령 수), `eip`(엔진이 실행 중인 주소), `vm: running/STOPPED`
   - 화면이 멈췄을 때 `frame`이 계속 늘면 엔진은 돌고 있는 것(느림/입력 대기), 안 늘고 `STOPPED`면 엔진이 멈춘 것
+- HUD의 `phone-vol`은 iPhone 자체 볼륨(음량 버튼, 0.20 = 20%)이고 앱에서 바꿀 수 없습니다. `game-vol`은 게임이 DirectShow로 요청한 BGM 볼륨(참고용, 재생 음량에는 적용하지 않음)입니다
+- BGM 로그: `[Graph#N Run/Stop]` 줄에 호출한 게임 코드 주소(from)가 찍힙니다. `ignored`는 이미 교체된 이전 곡의 Stop을 무시했다는 뜻입니다
 - 로그 파일: Files 앱 → 이 iPhone → Tempest(앱 폴더) → `tmu_log.txt`. 멈추면 이 파일을 공유해 주세요
 - 우상단 `DUMP` 버튼: 엔진의 현재 상태(레지스터, 최근 호출 32개, 스레드)를 `tmu_log.txt`에 기록. 화면이 멈췄을 때 누르고 로그를 보내 주세요 (3초간 아무것도 안 그리는데 CPU만 쓰면 자동 기록)
 - 엔진이 모르는 호출을 만나도 멈추지 않고 로그만 남기고 계속 진행하도록 바꿨습니다
+
+## GDI (core/gdi.inc)
+`CreateDIBSection`, 메모리 DC, `GetObjectA`, `StretchBlt`/`BitBlt`, DirectDraw 서피스 `GetDC/ReleaseDC`를 구현했습니다 (DIB는 게임 메모리에 있는 평범한 픽셀 버퍼라서 복사만 하면 됩니다).
 
 ## 네이티브 최적화 (core/native.inc)
 인터프리터가 느린 핫스팟을 C로 대체합니다 (`TMU_VERIFY=1`로 원본 게임 코드 결과와 화면 메모리를 비교 검증 가능).

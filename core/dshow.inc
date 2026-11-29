@@ -122,50 +122,63 @@ static int gk_kind_from_iid(CPU *c, uint32_t iid) {
     switch (d) { case 0x56a868a9: return 0; case 0x56a868b1: return 1; case 0x56a868b2: return 2; case 0x56a868b6: case 0x56a868c0: return 3; case 0x56a868b3: return 4; case 0x36b73880: return 5; }
     return -1;
 }
-/* music timing: the engine waits on IMediaSeeking positions, so report real elapsed time against the WAV length */
-static char music_path[1100]; static int64_t music_dur = 1000000000LL; static int music_playing = 0; static int64_t music_base = 0; static uint32_t music_start = 0;
-static int music_complete_sent = 0;
-static int64_t music_pos(void) { int64_t p = music_base + (music_playing ? (int64_t)(now_ms() - music_start) * 10000 : 0); return p > music_dur ? music_dur : p; }
-static void music_load(const char *winpath) {
-    char path[1100]; music_dur = 1000000000LL; music_playing = 0; music_base = 0; music_complete_sent = 0; music_path[0] = 0;
-    if (resolve_path(winpath, path, sizeof path) != 1) return;
-    snprintf(music_path, sizeof music_path, "%s", path);
+/* ---- FilterGraph instances ----
+ * Every CoCreateInstance(CLSID_FilterGraph) is its own graph with its own state. The engine creates a new graph per
+ * track and releases/stops the old one afterwards; with one shared state, the old graph's Stop() killed the new track.
+ * The host has a single music player, owned by the graph that called Run() last; Stop() from any other graph is ignored. */
+typedef struct { int used; uint32_t obj[6]; char path[1100]; int64_t dur, base; uint32_t start; int playing, complete_sent; int vol; uint32_t born; } Graph;
+static Graph graphs[16]; static int music_owner = -1; int tmu_game_vol_db100 = 0;   /* last IBasicAudio::put_Volume (HUD) */
+static Graph *gk_graph(CPU *c, uint32_t th) { uint32_t g = m_rd32(c, th + 16); return &graphs[g < 16 ? g : 0]; }
+static int64_t music_pos_g(Graph *g) { int64_t p = g->base + (g->playing ? (int64_t)(now_ms() - g->start) * 10000 : 0); return p > g->dur ? g->dur : p; }
+static void music_load(Graph *g, const char *winpath) {
+    char path[1100]; g->dur = 1000000000LL; g->playing = 0; g->base = 0; g->complete_sent = 0; g->path[0] = 0;
+    if (resolve_path(winpath, path, sizeof path) != 1) { fprintf(stderr, "  [music] not found: %s\n", winpath); return; }
+    snprintf(g->path, sizeof g->path, "%s", path);
     FILE *f = fopen(path, "rb"); if (!f) return; uint8_t h[4096]; size_t n = fread(h, 1, sizeof h, f); fclose(f);
     if (n < 44 || memcmp(h, "RIFF", 4) || memcmp(h + 8, "WAVE", 4)) return;
     uint32_t avg = 0, dsz = 0; size_t p = 12;
     while (p + 8 <= n) { uint32_t sz; memcpy(&sz, h + p + 4, 4); if (!memcmp(h + p, "fmt ", 4) && p + 20 <= n) memcpy(&avg, h + p + 16, 4); if (!memcmp(h + p, "data", 4)) { dsz = sz; break; } p += 8 + sz + (sz & 1); }
-    if (avg && dsz) music_dur = (int64_t)((double)dsz / avg * 1e7);
-    fprintf(stderr, "  [music] %s %.1fs\n", path, music_dur / 1e7);
+    if (avg && dsz) g->dur = (int64_t)((double)dsz / avg * 1e7);
+    fprintf(stderr, "  [music] %s %.1fs\n", path, g->dur / 1e7);
 }
 static void wr64(CPU *c, uint32_t a, int64_t v) { m_wr32(c, a, (uint32_t)v); m_wr32(c, a + 4, (uint32_t)((uint64_t)v >> 32)); }
+static uint32_t gk_obj_new(CPU *c, int k, int g) { uint32_t p = hp_alloc(c, 24); m_wr32(c, p, vt[IF_GK + k]); m_wr32(c, p + 4, 1); m_wr32(c, p + 8, k); m_wr32(c, p + 12, IF_GK + k); m_wr32(c, p + 16, (uint32_t)g); return p; }
 static uint32_t com_gk(CPU *c, int kind, int idx) {
     const char *nm = GKN[kind][idx];
-    uint32_t th = ARG(0);
+    uint32_t th = ARG(0), caller = m_rd32(c, c->r[ESP]);
+    Graph *g = gk_graph(c, th); int gi = (int)(g - graphs);
     char buf[260];
     if (idx == 0) {
         int k = gk_kind_from_iid(c, ARG(1));
         if (k < 0) { uint32_t d = m_rd32(c, ARG(1)); if (d == 0) { m_wr32(c, ARG(2), th); return 0; } fprintf(stderr, "  [Graph QI] unknown iid %08x -> E_NOINTERFACE\n", d); m_wr32(c, ARG(2), 0); return 0x80004002u; }
-        if (!gk_obj[k]) gk_obj[k] = obj_new(c, IF_GK + k, k);
-        m_wr32(c, ARG(2), gk_obj[k]); return 0;
+        if (!g->obj[k]) g->obj[k] = gk_obj_new(c, k, gi);
+        m_wr32(c, ARG(2), g->obj[k]); return 0;
     }
-    if (!strcmp(nm, "RenderFile") && kind == 0) { wide_to_ascii(c, ARG(1), buf, sizeof buf); fprintf(stderr, "  [Graph RenderFile] %s\n", buf); music_load(buf); return 0; }
-    if (!strcmp(nm, "RenderFile") && kind == 1) { wide_to_ascii(c, ARG(1), buf, sizeof buf); fprintf(stderr, "  [MediaControl RenderFile] %s\n", buf); music_load(buf); return 0; }
-    if (kind == 1 && !strcmp(nm, "Run")) { if (!music_playing) { music_playing = 1; music_start = now_ms(); if (music_path[0]) host_music_play(music_path, music_dur); } return 0; }
-    if (kind == 1 && (!strcmp(nm, "Stop") || !strcmp(nm, "Pause") || !strcmp(nm, "StopWhenReady"))) { music_base = music_pos(); music_playing = 0; host_music_stop(); return 0; }
-    if (kind == 5 && (!strcmp(nm, "GetStopPosition") || !strcmp(nm, "GetDuration"))) { wr64(c, ARG(1), music_dur); return 0; }
-    if (kind == 5 && !strcmp(nm, "GetCurrentPosition")) { wr64(c, ARG(1), music_pos()); return 0; }
-    if (kind == 5 && !strcmp(nm, "GetPositions")) { if (ARG(1)) wr64(c, ARG(1), music_pos()); if (ARG(2)) wr64(c, ARG(2), music_dur); return 0; }
-    if (kind == 5 && !strcmp(nm, "SetPositions")) { if (ARG(1) && (ARG(2) & 7) == 1) { music_base = (int64_t)m_rd32(c, ARG(1)) | ((int64_t)m_rd32(c, ARG(1) + 4) << 32); music_start = now_ms(); music_complete_sent = 0; } return 0; }
-    if (kind == 2 && !strcmp(nm, "get_Duration")) { double s = music_dur / 1e7; memcpy(c->mem + ARG(1), &s, 8); return 0; }
-    if (kind == 2 && !strcmp(nm, "get_CurrentPosition")) { double s = music_pos() / 1e7; memcpy(c->mem + ARG(1), &s, 8); return 0; }
-    if (kind == 2 && !strcmp(nm, "put_CurrentPosition")) { double s; uint64_t u = (uint64_t)m_rd32(c, th + 0) * 0; (void)u; memcpy(&s, c->mem + c->r[ESP] + 8, 8); music_base = (int64_t)(s * 1e7); music_start = now_ms(); music_complete_sent = 0; return 0; }
-    if (kind == 3 && !strcmp(nm, "GetEvent")) { if (music_playing && music_pos() >= music_dur && !music_complete_sent) { music_complete_sent = 1; m_wr32(c, ARG(1), 1); m_wr32(c, ARG(2), 0); m_wr32(c, ARG(3), 0); return 0; } return 0x80004004u; }
-    if (kind == 3 && !strcmp(nm, "WaitForCompletion")) { if (music_pos() >= music_dur) { if (ARG(2)) m_wr32(c, ARG(2), 1); return 0; } return 0x80004004u; }
-    { static int gcnt[8][32]; if (idx < 32 && gcnt[kind][idx]++ < 8) fprintf(stderr, "  [Graph] %s::%s(%08x,%08x,%08x)\n", GK_NAME[kind], nm, ARG(1), ARG(2), ARG(3)); }
-    if (kind == 3 && !strcmp(nm, "GetEvent")) return 0x80004005u;        /* no event pending */
-    if (kind == 3 && !strcmp(nm, "WaitForCompletion")) { if (ARG(2)) m_wr32(c, ARG(2), 1); return 0; }
-    if (kind == 2 && !strcmp(nm, "get_Duration")) { double d = 60.0; memcpy(c->mem + ARG(1), &d, 8); return 0; }
-    if (kind == 2 && (!strcmp(nm, "get_CurrentPosition") || !strcmp(nm, "get_StopTime"))) { double d = 0; memcpy(c->mem + ARG(1), &d, 8); return 0; }
+    if (idx == 2) return 0;   /* Release is handled in com_call; graphs stay valid so a late call from the engine cannot crash */
+    if (!strcmp(nm, "RenderFile") && kind <= 1) { wide_to_ascii(c, ARG(1), buf, sizeof buf); fprintf(stderr, "  [Graph#%d RenderFile] %s  (from %08x)\n", gi, buf, caller); music_load(g, buf); return 0; }
+    if (kind == 1 && !strcmp(nm, "Run")) {
+        fprintf(stderr, "  [Graph#%d Run] playing=%d owner=#%d  (from %08x)\n", gi, g->playing, music_owner, caller);
+        if (!g->playing) { g->playing = 1; g->start = now_ms(); if (g->path[0]) { music_owner = gi; host_music_play(g->path, g->dur); } }
+        return 0; }
+    if (kind == 1 && (!strcmp(nm, "Stop") || !strcmp(nm, "Pause") || !strcmp(nm, "StopWhenReady"))) {
+        int mine = (music_owner == gi);
+        fprintf(stderr, "  [Graph#%d %s] playing=%d owner=#%d %s  (from %08x, t=%.2fs)\n", gi, nm, g->playing, music_owner, mine ? "-> host stop" : "-> ignored (not the current music)", caller, music_pos_g(g) / 1e7);
+        g->base = music_pos_g(g); g->playing = 0;
+        if (mine) { host_music_stop(); music_owner = -1; }
+        return 0; }
+    if (kind == 1 && !strcmp(nm, "GetState")) { if (ARG(2)) m_wr32(c, ARG(2), g->playing ? 2 : 0); return 0; }   /* State_Running / State_Stopped */
+    if (kind == 4 && !strcmp(nm, "put_Volume")) { g->vol = (int)ARG(1); tmu_game_vol_db100 = g->vol; { static int n = 0; if (n++ < 40) fprintf(stderr, "  [Graph#%d put_Volume] %d  (from %08x)\n", gi, g->vol, caller); } return 0; }
+    if (kind == 4 && !strcmp(nm, "get_Volume")) { if (ARG(1)) m_wr32(c, ARG(1), (uint32_t)g->vol); return 0; }
+    if (kind == 5 && (!strcmp(nm, "GetStopPosition") || !strcmp(nm, "GetDuration"))) { wr64(c, ARG(1), g->dur); return 0; }
+    if (kind == 5 && !strcmp(nm, "GetCurrentPosition")) { wr64(c, ARG(1), music_pos_g(g)); return 0; }
+    if (kind == 5 && !strcmp(nm, "GetPositions")) { if (ARG(1)) wr64(c, ARG(1), music_pos_g(g)); if (ARG(2)) wr64(c, ARG(2), g->dur); return 0; }
+    if (kind == 5 && !strcmp(nm, "SetPositions")) { if (ARG(1) && (ARG(2) & 7) == 1) { g->base = (int64_t)m_rd32(c, ARG(1)) | ((int64_t)m_rd32(c, ARG(1) + 4) << 32); g->start = now_ms(); g->complete_sent = 0; } return 0; }
+    if (kind == 2 && !strcmp(nm, "get_Duration")) { double s = g->dur / 1e7; memcpy(c->mem + ARG(1), &s, 8); return 0; }
+    if (kind == 2 && !strcmp(nm, "get_CurrentPosition")) { double s = music_pos_g(g) / 1e7; memcpy(c->mem + ARG(1), &s, 8); return 0; }
+    if (kind == 2 && !strcmp(nm, "put_CurrentPosition")) { double s; memcpy(&s, c->mem + c->r[ESP] + 8, 8); g->base = (int64_t)(s * 1e7); g->start = now_ms(); g->complete_sent = 0; return 0; }
+    if (kind == 3 && !strcmp(nm, "GetEvent")) { if (g->playing && music_pos_g(g) >= g->dur && !g->complete_sent) { g->complete_sent = 1; m_wr32(c, ARG(1), 1); m_wr32(c, ARG(2), 0); m_wr32(c, ARG(3), 0); return 0; } return 0x80004004u; }
+    if (kind == 3 && !strcmp(nm, "WaitForCompletion")) { if (music_pos_g(g) >= g->dur) { if (ARG(2)) m_wr32(c, ARG(2), 1); return 0; } return 0x80004004u; }
+    { static int gcnt[8][32]; if (idx < 32 && gcnt[kind][idx]++ < 8) fprintf(stderr, "  [Graph#%d] %s::%s(%08x,%08x,%08x)  (from %08x)\n", gi, GK_NAME[kind], nm, ARG(1), ARG(2), ARG(3), caller); }
     return 0;
 }
 
@@ -177,8 +190,11 @@ static uint32_t h_CoCreateInstance_ds(CPU *c) {
     }
     if (m_rd32(c, ARG(0)) == 0xe436ebb3u) {
         gk_build(c);
-        if (!gk_obj[0]) gk_obj[0] = obj_new(c, IF_GK + 0, 0);
-        fprintf(stderr, "  [CoCreateInstance] FilterGraph -> %08x\n", gk_obj[0]); m_wr32(c, ARG(4), gk_obj[0]); return 0;
+        int gi = -1; for (int i = 0; i < 16; i++) if (!graphs[i].used) { gi = i; break; }
+        if (gi < 0) { gi = 0; for (int i = 1; i < 16; i++) if (graphs[i].born < graphs[gi].born && i != music_owner) gi = i; if (gi == music_owner) gi = 1; }   /* recycle the oldest */
+        memset(&graphs[gi], 0, sizeof graphs[gi]); graphs[gi].used = 1; graphs[gi].born = now_ms(); graphs[gi].dur = 1000000000LL;
+        graphs[gi].obj[0] = gk_obj_new(c, 0, gi);
+        fprintf(stderr, "  [CoCreateInstance] FilterGraph -> %08x (graph #%d)\n", graphs[gi].obj[0], gi); m_wr32(c, ARG(4), graphs[gi].obj[0]); return 0;
     }
     fprintf(stderr, "  [CoCreateInstance] clsid=%08x -> REGDB_E_CLASSNOTREG\n", m_rd32(c, ARG(0))); if (ARG(4)) m_wr32(c, ARG(4), 0); return 0x80040154u;
 }

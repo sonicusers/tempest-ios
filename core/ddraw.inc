@@ -114,6 +114,8 @@ static void do_blt(CPU *c, Surf *d, int dx0, int dy0, int dx1, int dy1, Surf *s,
     }
 }
 static int cur_trace_com = 0;
+static uint32_t surf_GetDC(CPU *c, uint32_t obj, uint32_t out);
+static uint32_t surf_ReleaseDC(CPU *c, uint32_t obj, uint32_t hdc);
 
 static uint32_t com_dshow(CPU *c, int iface, int idx);
 static uint32_t com_gk(CPU *c, int kind, int idx);
@@ -175,6 +177,8 @@ static uint32_t com_call(CPU *c) {
         case 25: { // Lock(rect, desc, flags, event)
             int x0, y0, x1, y1; rd_rect(c, ARG(1), s, &x0, &y0, &x1, &y1);
             fill_desc(c, ARG(2), s, 1, s->buf + y0 * s->pitch + x0 * (s->bpp / 8)); return 0; }
+        case 17: return surf_GetDC(c, th, ARG(1));
+        case 26: return surf_ReleaseDC(c, th, ARG(1));
         case 32: return 0;
         case 27: return 0;
         case 28: return 0;
