@@ -253,6 +253,8 @@ static volatile BOOL gSkipMode;   // SKIP button: when ON the game auto-clicks t
     if (++ticks % 30 == 0 && gHud) {
         int fr, hl; unsigned long long ic; unsigned eip; tmu_status(&fr, &hl, &ic, &eip);
         gHud.text = [NSString stringWithFormat:@" frame %d  %.1f Minstr/s  eip %08x  vm:%@  bgm:%@ phone-vol:%.2f game-vol:%.0f%% ", fr, (double)(ic - lastIc) / 1e6, eip, hl ? @"STOPPED" : @"running", music_any_playing() ? @"on" : @"off", [AVAudioSession sharedInstance].outputVolume, 100.0 * fmin(1.0, pow(10.0, tmu_game_vol_db100 / 2000.0))];
+        { static int nStatus = 0; if (++nStatus % 10 == 1)   // the HUD numbers go to the log every ~10 s instead
+            fprintf(stderr, "  [status] frame=%d %.1f Minstr/s eip=%08x vm=%s bgm=%s phone-vol=%.2f\n", fr, (double)(ic - lastIc) / 1e6, eip, hl ? "STOPPED" : "running", music_any_playing() ? "on" : "off", [AVAudioSession sharedInstance].outputVolume); }
         {   // watchdog: the engine burns CPU but nothing is drawn for 3 seconds -> write a state dump to the log
             static int wdFr = -1, stale = 0; static unsigned long long wdIc = 0;
             if (!hl && fr == wdFr && (ic - wdIc) > 50000000ULL) { if (++stale == 3) { tmu_request_dump(); gHud.text = [gHud.text stringByAppendingString:@" HANG? dump->log "]; } } else stale = 0;
@@ -426,7 +428,7 @@ static volatile BOOL gSkipMode;   // SKIP button: when ON the game auto-clicks t
     self.cdButton = [self makeButton:[NSString stringWithFormat:@"CD%d", tmu_get_cd()] x:w - 70 action:@selector(onCD)];
     gHud = [[UILabel alloc] initWithFrame:CGRectMake(8, 8, 560, 18)];
     gHud.font = [UIFont monospacedSystemFontOfSize:11 weight:UIFontWeightRegular]; gHud.textColor = [UIColor whiteColor];
-    gHud.backgroundColor = [UIColor colorWithWhite:0 alpha:0.4]; gHud.userInteractionEnabled = NO; [self.view addSubview:gHud];
+    gHud.backgroundColor = [UIColor colorWithWhite:0 alpha:0.4]; gHud.userInteractionEnabled = NO; gHud.hidden = YES; [self.view addSubview:gHud];   // status text is not shown during play (still updated for the watchdog); engine exit unhides it
     for (UIButton *b in @[spd, skip, dump, esc, self.cdButton]) { CGRect f = b.frame; f.origin.y = 8; b.frame = f; [self.view addSubview:b]; }
 }
 - (void)onEsc { tmu_input_key_tap(27, 8); }
@@ -500,7 +502,7 @@ static void HandleUncaught(NSException *e) { fprintf(stderr, "UNCAUGHT EXCEPTION
     } else {
         self.window.rootViewController = [GameVC new];
         char *r = strdup(root.fileSystemRepresentation);
-        NSThread *t = [[NSThread alloc] initWithBlock:^{ char *argv[2] = { "tmu", r }; int rc = tmu_main(2, argv); fprintf(stderr, "tmu_main exited: %d\n", rc); dispatch_async(dispatch_get_main_queue(), ^{ gHud.text = [NSString stringWithFormat:@" 엔진 종료 rc=%d - tmu_log.txt 확인 ", rc]; }); }];
+        NSThread *t = [[NSThread alloc] initWithBlock:^{ char *argv[2] = { "tmu", r }; int rc = tmu_main(2, argv); fprintf(stderr, "tmu_main exited: %d\n", rc); dispatch_async(dispatch_get_main_queue(), ^{ gHud.hidden = NO; gHud.text = [NSString stringWithFormat:@" 엔진 종료 rc=%d - tmu_log.txt 확인 ", rc]; }); }];
         t.stackSize = 16 << 20; t.name = @"tempest-vm"; [t start];
     }
     [self.window makeKeyAndVisible];
