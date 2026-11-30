@@ -1,5 +1,6 @@
 // iOS shell for the Tempest HLE runner: UIKit view + touch input, AVFoundation audio/video, game launcher thread.
 #import <UIKit/UIKit.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <AVFoundation/AVFoundation.h>
 #import <CoreMedia/CoreMedia.h>
 #import <CoreVideo/CoreVideo.h>
@@ -472,6 +473,136 @@ static NSString *FindGameRoot(void) {
 
 static void HandleUncaught(NSException *e) { fprintf(stderr, "UNCAUGHT EXCEPTION: %s\n%s\n", e.description.UTF8String, e.callStackSymbols.description.UTF8String); fflush(stderr); }
 
+#pragma mark - launcher
+
+// dllmain.dll이 들어 있는 폴더를 찾는다 (선택한 폴더 자체, 없으면 한 단계 아래 폴더까지)
+static NSString *RootInDir(NSString *dir) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableArray *cands = [NSMutableArray arrayWithObject:dir];
+    for (NSString *n in [fm contentsOfDirectoryAtPath:dir error:nil]) {
+        NSString *p = [dir stringByAppendingPathComponent:n]; BOOL d = NO;
+        if ([fm fileExistsAtPath:p isDirectory:&d] && d) [cands addObject:p];
+    }
+    for (NSString *c in cands)
+        for (NSString *f in [fm contentsOfDirectoryAtPath:c error:nil])
+            if ([f caseInsensitiveCompare:@"dllmain.dll"] == NSOrderedSame) return c;
+    return nil;
+}
+
+static NSString *const kFolderBookmarkKey = @"gameFolderBookmark";
+
+// '게임 폴더 선택...'으로 고른 폴더(북마크)가 우선, 없으면 예전처럼 Documents 아래에서 자동 탐색
+static NSString *CurrentGameRoot(void) {
+    NSData *bm = [[NSUserDefaults standardUserDefaults] dataForKey:kFolderBookmarkKey];
+    if (bm) {
+        BOOL stale = NO; NSError *err = nil;
+        NSURL *u = [NSURL URLByResolvingBookmarkData:bm options:0 relativeToURL:nil bookmarkDataIsStale:&stale error:&err];
+        if (u) { [u startAccessingSecurityScopedResource]; NSString *r = RootInDir(u.path); if (r) return r; }
+    }
+    return FindGameRoot();
+}
+
+static void StartGame(UIWindow *w, NSString *root) {
+    w.rootViewController = [GameVC new];
+    char *r = strdup(root.fileSystemRepresentation);
+    NSThread *t = [[NSThread alloc] initWithBlock:^{ char *argv[2] = { "tmu", r }; int rc = tmu_main(2, argv); fprintf(stderr, "tmu_main exited: %d\n", rc); dispatch_async(dispatch_get_main_queue(), ^{ gHud.hidden = NO; gHud.text = [NSString stringWithFormat:@" 엔진 종료 rc=%d - tmu_log.txt 확인 ", rc]; }); }];
+    t.stackSize = 16 << 20; t.name = @"tempest-vm"; [t start];
+}
+
+@interface LauncherVC : UIViewController <UIDocumentPickerDelegate>
+@property (nonatomic, strong) UILabel *folderLabel;
+@property (nonatomic, strong) UIImageView *bg;
+@property (nonatomic, copy) NSString *root;
+@end
+@implementation LauncherVC
+- (void)viewDidLoad {
+    [super viewDidLoad];
+    self.view.backgroundColor = [UIColor colorWithWhite:0.80 alpha:1];
+    UIImageView *bg = self.bg = [[UIImageView alloc] initWithFrame:self.view.bounds];
+    NSString *bgPath = [[NSBundle mainBundle] pathForResource:@"launch_bg" ofType:@"jpg"];
+    if (bgPath) bg.image = [UIImage imageWithContentsOfFile:bgPath];
+    bg.contentMode = UIViewContentModeScaleToFill;   // 크기/위치는 viewDidLayoutSubviews에서 비율을 지켜 계산
+    [self.view addSubview:bg];
+
+    UIView *panel = [UIView new]; panel.translatesAutoresizingMaskIntoConstraints = NO;
+    panel.backgroundColor = [UIColor colorWithWhite:0 alpha:0.5];   // 검은 박스 (불투명도 50%)
+    panel.layer.cornerRadius = 22; panel.layer.cornerCurve = kCACornerCurveContinuous;
+    [self.view addSubview:panel];
+
+    UIButton *start = [UIButton buttonWithType:UIButtonTypeSystem];
+    [start setTitle:@"템페스트 시작하기 ▶" forState:UIControlStateNormal];
+    [start setTitleColor:[UIColor whiteColor] forState:UIControlStateNormal];
+    start.titleLabel.font = [UIFont boldSystemFontOfSize:22];
+    start.contentEdgeInsets = UIEdgeInsetsMake(6, 0, 6, 0);
+    [start addTarget:self action:@selector(onStart) forControlEvents:UIControlEventTouchUpInside];
+
+    UIButton *pick = [UIButton buttonWithType:UIButtonTypeSystem];
+    [pick setTitle:@"게임 폴더 선택..." forState:UIControlStateNormal];
+    [pick setTitleColor:[UIColor colorWithRed:0.20 green:0.72 blue:0.95 alpha:1] forState:UIControlStateNormal];
+    pick.titleLabel.font = [UIFont systemFontOfSize:17];
+    pick.contentEdgeInsets = UIEdgeInsetsMake(6, 0, 6, 0);
+    [pick addTarget:self action:@selector(onPick) forControlEvents:UIControlEventTouchUpInside];
+
+    self.folderLabel = [UILabel new]; self.folderLabel.font = [UIFont systemFontOfSize:12];
+    self.folderLabel.textColor = [UIColor colorWithWhite:0.62 alpha:1];
+
+    UIStackView *st = [[UIStackView alloc] initWithArrangedSubviews:@[start, pick, self.folderLabel]];
+    st.axis = UILayoutConstraintAxisVertical; st.alignment = UIStackViewAlignmentLeading; st.spacing = 14;
+    [st setCustomSpacing:6 afterView:pick];
+    st.translatesAutoresizingMaskIntoConstraints = NO; [panel addSubview:st];
+
+    UILayoutGuide *sa = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [panel.leadingAnchor constraintEqualToAnchor:sa.leadingAnchor constant:32],
+        [panel.centerYAnchor constraintEqualToAnchor:self.view.centerYAnchor],
+        [panel.widthAnchor constraintEqualToConstant:300],
+        [st.topAnchor constraintEqualToAnchor:panel.topAnchor constant:20],
+        [st.bottomAnchor constraintEqualToAnchor:panel.bottomAnchor constant:-20],
+        [st.leadingAnchor constraintEqualToAnchor:panel.leadingAnchor constant:24],
+        [st.trailingAnchor constraintEqualToAnchor:panel.trailingAnchor constant:-24],
+    ]];
+    self.root = CurrentGameRoot(); [self updateFolderLabel];
+}
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    UIImage *img = self.bg.image; if (!img) { self.bg.frame = self.view.bounds; return; }
+    // 배경: 화면을 덮도록 비율 유지 확대. 4:3 같은 좁은 화면에서는 왼쪽(글자 없는 빈 부분)을 잘라내 그림이 잘리지 않게 한다
+    CGFloat vw = self.view.bounds.size.width, vh = self.view.bounds.size.height;
+    CGFloat sc = fmax(vh / img.size.height, vw / img.size.width);
+    CGFloat iw = img.size.width * sc, ih = img.size.height * sc;
+    CGFloat cut = fmin(fmax(600 * sc, 0), iw - vw);   // 이미지 왼쪽에서 최대 600px(원본 기준)까지 잘라냄
+    self.bg.frame = CGRectMake(-cut, -(ih - vh) / 2, iw, ih);
+}
+- (void)updateFolderLabel {
+    self.folderLabel.text = self.root ? [NSString stringWithFormat:@"폴더: %@", self.root.lastPathComponent] : @"폴더: 선택되지 않음";
+}
+- (void)alert:(NSString *)msg {
+    UIAlertController *a = [UIAlertController alertControllerWithTitle:nil message:msg preferredStyle:UIAlertControllerStyleAlert];
+    [a addAction:[UIAlertAction actionWithTitle:@"확인" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:a animated:YES completion:nil];
+}
+- (void)onStart {
+    if (!self.root) { [self alert:@"게임 폴더를 먼저 선택해 주세요.\n(dllmain.dll이 들어 있는 폴더)"]; return; }
+    StartGame(self.view.window, self.root);
+}
+- (void)onPick {
+    UIDocumentPickerViewController *pk = [[UIDocumentPickerViewController alloc] initForOpeningContentTypes:@[UTTypeFolder]];
+    pk.delegate = self; [self presentViewController:pk animated:YES completion:nil];
+}
+- (void)documentPicker:(UIDocumentPickerViewController *)c didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    NSURL *u = urls.firstObject; if (!u) return;
+    [u startAccessingSecurityScopedResource];   // 게임이 도는 동안 계속 열어 둔다
+    NSString *r = RootInDir(u.path);
+    if (!r) { [u stopAccessingSecurityScopedResource]; [self alert:@"선택한 폴더에서 dllmain.dll을 찾지 못했습니다."]; return; }
+    NSError *err = nil;
+    NSData *bm = [u bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:&err];
+    if (bm) [[NSUserDefaults standardUserDefaults] setObject:bm forKey:kFolderBookmarkKey];
+    self.root = r; [self updateFolderLabel];
+}
+- (UIInterfaceOrientationMask)supportedInterfaceOrientations { return UIInterfaceOrientationMaskLandscape; }
+- (BOOL)prefersStatusBarHidden { return YES; }
+@end
+
 @interface AppDelegate : UIResponder <UIApplicationDelegate>
 @property (nonatomic, strong) UIWindow *window;
 @end
@@ -492,19 +623,7 @@ static void HandleUncaught(NSException *e) { fprintf(stderr, "UNCAUGHT EXCEPTION
     NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     [[NSFileManager defaultManager] createDirectoryAtPath:[docs stringByAppendingPathComponent:@"Tempest"] withIntermediateDirectories:YES attributes:nil error:nil];
     self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
-    NSString *root = FindGameRoot();
-    if (!root) {
-        UIViewController *vc = [UIViewController new]; vc.view.backgroundColor = [UIColor blackColor];
-        UILabel *l = [[UILabel alloc] initWithFrame:vc.view.bounds]; l.numberOfLines = 0; l.textAlignment = NSTextAlignmentCenter; l.textColor = [UIColor whiteColor];
-        l.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        l.text = @"Tempest\n\nFiles 앱 > 이 iPhone > Tempest 폴더에\n압축을 푼 게임 폴더(dllmain.dll이 있는 폴더)를 넣고\n앱을 다시 실행하세요.";
-        [vc.view addSubview:l]; self.window.rootViewController = vc;
-    } else {
-        self.window.rootViewController = [GameVC new];
-        char *r = strdup(root.fileSystemRepresentation);
-        NSThread *t = [[NSThread alloc] initWithBlock:^{ char *argv[2] = { "tmu", r }; int rc = tmu_main(2, argv); fprintf(stderr, "tmu_main exited: %d\n", rc); dispatch_async(dispatch_get_main_queue(), ^{ gHud.hidden = NO; gHud.text = [NSString stringWithFormat:@" 엔진 종료 rc=%d - tmu_log.txt 확인 ", rc]; }); }];
-        t.stackSize = 16 << 20; t.name = @"tempest-vm"; [t start];
-    }
+    self.window.rootViewController = [LauncherVC new];
     [self.window makeKeyAndVisible];
     return YES;
 }

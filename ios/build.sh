@@ -25,10 +25,11 @@ xcrun clang $COMMON $FFLAGS -fobjc-arc -c host_ios.m -o $OUT/host_ios.o
 xcrun clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=14.0 \
   $OUT/x86.o $OUT/main.o $OUT/host_ios.o $FFOBJ $FFLINK \
   -framework UIKit -framework Foundation -framework CoreGraphics -framework QuartzCore \
-  -framework AVFoundation -framework CoreMedia -framework CoreVideo -lm \
+  -framework AVFoundation -framework CoreMedia -framework CoreVideo -framework UniformTypeIdentifiers -lm \
   -o "$APP/Tempest"
 
 cp Info.plist "$APP/Info.plist"
+cp launch_bg.jpg "$APP/"   # launcher background
 cp icons/AppIcon60x60@*.png icons/AppIcon76x76@*.png icons/AppIcon83.5x83.5@*.png "$APP/"   # app icon (loose PNGs, no asset catalog)
 codesign --force --sign - "$APP" 2>/dev/null || true   # ad-hoc only; sideloaders replace it
 

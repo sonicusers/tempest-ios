@@ -25,6 +25,7 @@ GitHub에 올린 뒤 Actions의 "Build unsigned IPA"를 실행하면 `Tempest-un
    변환하지 않으면 동영상은 건너뛰고 게임은 진행됩니다.
 3. iPhone의 Files 앱 → 이 iPhone → Tempest 폴더에 게임 폴더를 복사합니다. 폴더 안에 `dllmain.dll`이 있으면 됩니다
    (`Tempest/dllmain.dll` 또는 `Tempest/Tempest/dllmain.dll` 모두 인식). 전체 약 2.4GB + 변환된 mp4.
+   앱을 실행하면 시작 화면이 뜨고, `템페스트 시작하기 ▶`로 게임을 시작합니다. 다른 위치의 폴더를 쓰려면 `게임 폴더 선택...`으로 고르면 됩니다(선택한 폴더는 기억됩니다).
 4. 앱을 실행합니다. 세이브는 게임 폴더의 `save/`에 만들어집니다.
 
 ## 조작
