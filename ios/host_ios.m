@@ -25,6 +25,7 @@ static UILabel *gHud;
 
 static dispatch_queue_t gAudioQ;
 static NSMutableDictionary<NSNumber *, AVAudioPlayer *> *gMusic;   // one player per DirectShow graph id
+static NSMutableDictionary<NSNumber *, NSNumber *> *gMusicGain;   // per graph id: linear gain from the game's put_Volume (touched on gAudioQ only)
 static BOOL music_any_playing(void) { for (AVAudioPlayer *p in [gMusic allValues]) if (p.isPlaying) return YES; return NO; }
 static NSMutableDictionary<NSNumber *, AVAudioPlayer *> *gSfx;
 
@@ -71,11 +72,18 @@ void host_music_play(int id, const char *path, int64_t dur, int64_t start) {
         NSData *d = [NSData dataWithContentsOfFile:p options:0 error:&e];
         AVAudioPlayer *pl = d ? [[AVAudioPlayer alloc] initWithData:d fileTypeHint:AVFileTypeWAVE error:&e] : nil;
         if (!pl) { NSLog(@"music open failed (%@): %@", p.lastPathComponent, e); return; }
-        pl.volume = 1.0f; gMusic[@(id)] = pl;
+        pl.volume = gMusicGain[@(id)] ? gMusicGain[@(id)].floatValue : 1.0f; gMusic[@(id)] = pl;
         if (start > 0) pl.currentTime = (NSTimeInterval)start / 1e7;
         BOOL pre = [pl prepareToPlay], ok = [pl play];
         NSLog(@"music#%d %@: prepare=%d play=%d duration=%.1fs from=%.1fs phone-vol=%.2f", id, p.lastPathComponent, pre, ok, pl.duration, (double)start / 1e7, [AVAudioSession sharedInstance].outputVolume);
     });
+}
+static float db100_to_gain(int v) { if (v >= 0) return 1.0f; if (v <= -9000) return 0.0f; return powf(10.0f, (float)v / 2000.0f); }
+void host_music_volume(int id, int vol_db100) {
+    float g = db100_to_gain(vol_db100);
+    dispatch_async(gAudioQ, ^{
+        if (!gMusicGain) gMusicGain = [NSMutableDictionary dictionary];
+        gMusicGain[@(id)] = @(g); AVAudioPlayer *p = gMusic[@(id)]; if (p) p.volume = g; });
 }
 void host_music_stop(int id) {
     @synchronized ([NSObject class]) { if ([gBtIds containsObject:@(id)]) { [gBtIds removeObject:@(id)]; gBtLast = CACurrentMediaTime(); } }

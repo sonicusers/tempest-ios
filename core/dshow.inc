@@ -162,14 +162,14 @@ static uint32_t com_gk(CPU *c, int kind, int idx) {
     if (!strcmp(nm, "RenderFile") && kind <= 1) { wide_to_ascii(c, ARG(1), buf, sizeof buf); fprintf(stderr, "  [Graph#%d RenderFile] %s  (from %08x)\n", gi, buf, caller); music_load(g, buf); return 0; }
     if (kind == 1 && !strcmp(nm, "Run")) {
         fprintf(stderr, "  [Graph#%d Run] playing=%d pos=%.2fs  (from %08x)\n", gi, g->playing, g->base / 1e7, caller);
-        if (!g->playing) { g->playing = 1; g->start = now_ms(); if (g->path[0]) host_music_play(gi, g->path, g->dur, g->base); }
+        if (!g->playing) { g->playing = 1; g->start = now_ms(); if (g->path[0]) { host_music_volume(gi, g->vol); host_music_play(gi, g->path, g->dur, g->base); } }
         return 0; }
     if (kind == 1 && (!strcmp(nm, "Stop") || !strcmp(nm, "Pause") || !strcmp(nm, "StopWhenReady"))) {
         fprintf(stderr, "  [Graph#%d %s] playing=%d  (from %08x, t=%.2fs)\n", gi, nm, g->playing, caller, music_pos_g(g) / 1e7);
         if (g->playing) { g->base = music_pos_g(g); g->playing = 0; host_music_stop(gi); }
         return 0; }
     if (kind == 1 && !strcmp(nm, "GetState")) { if (ARG(2)) m_wr32(c, ARG(2), g->playing ? 2 : 0); return 0; }   /* State_Running / State_Stopped */
-    if (kind == 4 && !strcmp(nm, "put_Volume")) { g->vol = (int)ARG(1); tmu_game_vol_db100 = g->vol; { static int n[16]; if (n[gi]++ < 6) fprintf(stderr, "  [Graph#%d put_Volume] %d  (from %08x)\n", gi, g->vol, caller); } return 0; }
+    if (kind == 4 && !strcmp(nm, "put_Volume")) { g->vol = (int)ARG(1); tmu_game_vol_db100 = g->vol; host_music_volume(gi, g->vol); { static int n[16]; if (n[gi]++ < 6) fprintf(stderr, "  [Graph#%d put_Volume] %d  (from %08x)\n", gi, g->vol, caller); } return 0; }
     if (kind == 4 && !strcmp(nm, "get_Volume")) { if (ARG(1)) m_wr32(c, ARG(1), (uint32_t)g->vol); return 0; }
     if (kind == 5 && (!strcmp(nm, "GetStopPosition") || !strcmp(nm, "GetDuration"))) { wr64(c, ARG(1), g->dur); return 0; }
     if (kind == 5 && !strcmp(nm, "GetCurrentPosition")) { wr64(c, ARG(1), music_pos_g(g)); return 0; }
