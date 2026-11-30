@@ -48,8 +48,23 @@ static void audio_init(void) {
     }];
 }
 
+/* Battle detection for SKIP: the game plays its battle themes as tbm\\BT01..BT07.zmp. A battle is "on" while one of those is playing
+ * (a stop of one graph while another BT graph runs, or a brief pause/resume gap, does not end it). */
+static NSMutableSet<NSNumber *> *gBtIds; static double gBtLast;
+static BOOL name_is_battle(NSString *n) {
+    if (n.length < 3) return NO; NSString *u = n.uppercaseString;
+    return [u hasPrefix:@"BT"] && [u characterAtIndex:2] >= '0' && [u characterAtIndex:2] <= '9';
+}
+static BOOL battle_active(void) {
+    @synchronized ([NSObject class]) { return gBtIds.count > 0 || (CACurrentMediaTime() - gBtLast) < 1.5; }
+}
 void host_music_play(int id, const char *path, int64_t dur, int64_t start) {
     NSString *p = [NSString stringWithUTF8String:path];
+    @synchronized ([NSObject class]) {
+        if (!gBtIds) gBtIds = [NSMutableSet set];
+        if (name_is_battle(p.lastPathComponent)) { [gBtIds addObject:@(id)]; gBtLast = CACurrentMediaTime(); }
+        else { [gBtIds removeAllObjects]; gBtLast = 0; }       // any other track starting = the battle theme is over
+    }
     dispatch_async(gAudioQ, ^{
         [gMusic[@(id)] stop]; [gMusic removeObjectForKey:@(id)];
         NSError *e = nil;
@@ -62,7 +77,9 @@ void host_music_play(int id, const char *path, int64_t dur, int64_t start) {
         NSLog(@"music#%d %@: prepare=%d play=%d duration=%.1fs from=%.1fs phone-vol=%.2f", id, p.lastPathComponent, pre, ok, pl.duration, (double)start / 1e7, [AVAudioSession sharedInstance].outputVolume);
     });
 }
-void host_music_stop(int id) { dispatch_async(gAudioQ, ^{ NSLog(@"music#%d stop", id); [gMusic[@(id)] stop]; [gMusic removeObjectForKey:@(id)]; }); }
+void host_music_stop(int id) {
+    @synchronized ([NSObject class]) { if ([gBtIds containsObject:@(id)]) { [gBtIds removeObject:@(id)]; gBtLast = CACurrentMediaTime(); } }
+    dispatch_async(gAudioQ, ^{ NSLog(@"music#%d stop", id); [gMusic[@(id)] stop]; [gMusic removeObjectForKey:@(id)]; }); }
 
 static NSData *make_wav(const uint8_t *pcm, uint32_t len, int ch, int rate, int bits) {
     NSMutableData *d = [NSMutableData dataWithCapacity:44 + len];
@@ -203,9 +220,10 @@ void host_video_close(void) {
 
 static void release_buf(void *info, const void *data, size_t size) { free((void *)data); }
 
-static volatile BOOL gSkipMode;   // SKIP button: when ON, holding the screen auto-clicks (fast-forwards dialogue)
+static volatile BOOL gSkipMode;   // SKIP button: when ON the game auto-clicks the dialogue box by itself (touching the screen pauses it)
 
 @interface GameView : UIView
+- (void)setSkipLoop:(BOOL)on;
 @end
 @implementation GameView {
     CGColorSpaceRef _cs; int _lastSeq; CADisplayLink *_link; int _press; BOOL _swallow; CGPoint _lastPt; NSTimer *_autoTimer; int _autoGen; BOOL _autoVideo; BOOL _held; int _acPhase, _acF0; double _acT0; int _fingers; BOOL _two;   // _swallow: touch started during a video; keep it away from the game
@@ -248,7 +266,7 @@ static volatile BOOL gSkipMode;   // SKIP button: when ON, holding the screen au
     NSLog(@"hold: video=%d skipMode=%d", vid, (int)gSkipMode);
     fprintf(stderr, "  [hold] video=%d (open=%d, last frame read %.2fs ago) skipMode=%d\n", (int)vid, (int)gVideoPlaying, CACurrentMediaTime() - gLastVRead, (int)gSkipMode);
     if (vid) { tmu_video_skip(); tmu_input_key_tap(27, 8); _autoVideo = YES; [self startAutoClick]; }   // video: ESC + clicks, stops by itself when the video ends
-    else if (gSkipMode) { _autoVideo = NO; [self startAutoClick]; }                   // SKIP ON: hold = keep clicking (dialogue)
+    else if (gSkipMode && !battle_active()) { _autoVideo = NO; [self startAutoClick]; }                   // SKIP ON: hold = keep clicking (dialogue)
 }
 /* Auto clicks are paced by the game's own frame counter, so they are seen even when the emulated game runs slowly:
  * the button stays up for >= 2 game frames, then down for >= 2 game frames, and so on. */
@@ -273,11 +291,44 @@ static volatile BOOL gSkipMode;   // SKIP button: when ON, holding the screen au
         if (now - sv->_acT0 > 0.08 && (f >= sv->_acF0 + 2 || now - sv->_acT0 > 0.5)) {
             sv->_acPhase = !sv->_acPhase; sv->_acF0 = f; sv->_acT0 = now;
             tmu_input_mouse((int)p.x, (int)p.y, sv->_acPhase);       // phase 1 = pressed, 0 = released
+            { static int nlog = 0; if (nlog++ < 300) fprintf(stderr, "  [autoclick] phase=%d game-frame=%d at (%d,%d) video=%d\n", sv->_acPhase, f, (int)p.x, (int)p.y, (int)sv->_autoVideo); }
         }
     }];
     [[NSRunLoop mainRunLoop] addTimer:_autoTimer forMode:NSRunLoopCommonModes];
 }
 - (void)stopAutoClick { _autoGen++; [_autoTimer invalidate]; _autoTimer = nil; }
+/* SKIP ON: clicks by itself (no finger needed) at the dialogue box until SKIP is switched off. A finger on the screen pauses it
+ * (normal touch / hold behaviour applies) and it resumes shortly after the finger is lifted. It also skips videos. */
+- (void)startAutoSkip {
+    [self stopAutoClick];
+    int gen = ++_autoGen; __weak GameView *ws = self;
+    int fr = 0, hl = 0; unsigned long long ic = 0; unsigned eip = 0; tmu_status(&fr, &hl, &ic, &eip);
+    _acPhase = 0; _acF0 = fr; _acT0 = CACurrentMediaTime();
+    fprintf(stderr, "  [autoskip] start frame=%d\n", fr);
+    _autoTimer = [NSTimer timerWithTimeInterval:0.02 repeats:YES block:^(NSTimer *t) {
+        GameView *sv = ws; if (!sv || gen != sv->_autoGen || !gSkipMode) { [t invalidate]; return; }
+        BOOL bt = battle_active();                                    // no auto-skip during battles
+        { static BOOL lastBt = NO; if (bt != lastBt) { lastBt = bt; fprintf(stderr, "  [autoskip] battle=%d -> auto-skip %s\n", (int)bt, bt ? "paused" : "running"); } }
+        if (bt) { if (sv->_acPhase) { sv->_acPhase = 0; tmu_input_mouse(320, 420, 0); } return; }
+        if (video_is_playing()) { tmu_video_skip(); tmu_input_key_tap(27, 8); }
+        int f = 0, h = 0; unsigned long long i2 = 0; unsigned e2 = 0; tmu_status(&f, &h, &i2, &e2);
+        double now = CACurrentMediaTime();
+        if (now - sv->_acT0 > 0.08 && (f >= sv->_acF0 + 2 || now - sv->_acT0 > 0.5)) {
+            sv->_acPhase = !sv->_acPhase; sv->_acF0 = f; sv->_acT0 = now;
+            tmu_input_mouse(320, 420, sv->_acPhase);                  // phase 1 = pressed, 0 = released
+            { static int nlog = 0; if (nlog++ < 300) fprintf(stderr, "  [autoskip] phase=%d game-frame=%d\n", sv->_acPhase, f); }
+        }
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:_autoTimer forMode:NSRunLoopCommonModes];
+}
+- (void)setSkipLoop:(BOOL)on {
+    if (on) { if (_fingers == 0) [self startAutoSkip]; }
+    else { [self stopAutoClick]; tmu_input_mouse(320, 420, 0); }
+}
+- (void)resumeAutoSkipSoon {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+        if (gSkipMode && self->_fingers == 0 && !self->_autoTimer) [self startAutoSkip]; });
+}
 - (CGPoint)gamePoint:(UITouch *)t {
     CGPoint p = [t locationInView:self]; CGSize s = self.bounds.size;
     CGFloat sc = MIN(s.width / 640.0, s.height / 480.0), w = 640 * sc, h = 480 * sc, ox = (s.width - w) / 2, oy = (s.height - h) / 2;
@@ -305,7 +356,9 @@ static volatile BOOL gSkipMode;   // SKIP button: when ON, holding the screen au
 }
 - (void)touchesBegan:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e {
     _fingers += (int)ts.count;
+    BOOL wasAuto = (_autoTimer != nil);
     [self stopAutoClick];
+    if (wasAuto && gSkipMode) tmu_input_mouse(320, 420, 0);   // let go of the auto-skip click before the real touch starts
     if (_fingers >= 2) {                                   // a second finger lands: this is a right click, not a left click
         _two = YES; _held = NO; _press++;                  // _press++ cancels the pending left press and the hold timer
         CGPoint c = [self centerOf:[e touchesForView:self]]; _lastPt = c;
@@ -332,8 +385,9 @@ static volatile BOOL gSkipMode;   // SKIP button: when ON, holding the screen au
 }
 - (void)fingersUp:(NSSet<UITouch *> *)ts {
     _fingers -= (int)ts.count; if (_fingers < 0) _fingers = 0;
-    if (_two) { _held = NO; [self stopAutoClick]; if (_fingers == 0) _two = NO; return; }   // end of a two-finger gesture: no left click
+    if (_two) { _held = NO; [self stopAutoClick]; if (_fingers == 0) _two = NO; if (gSkipMode && _fingers == 0) [self resumeAutoSkipSoon]; return; }   // end of a two-finger gesture: no left click
     [self releaseTouches:ts];
+    if (gSkipMode && _fingers == 0) [self resumeAutoSkipSoon];
 }
 - (void)touchesEnded:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { [self fingersUp:ts]; }
 - (void)touchesCancelled:(NSSet<UITouch *> *)ts withEvent:(UIEvent *)e { [self fingersUp:ts]; }
@@ -377,6 +431,7 @@ static volatile BOOL gSkipMode;   // SKIP button: when ON, holding the screen au
     gSkipMode = !gSkipMode; NSLog(@"SKIP mode %d", (int)gSkipMode);
     [b setTitle:gSkipMode ? @"SKIP✓" : @"SKIP" forState:UIControlStateNormal];
     b.backgroundColor = gSkipMode ? [UIColor colorWithRed:0.10 green:0.45 blue:0.90 alpha:0.85] : [UIColor colorWithWhite:0 alpha:0.45];
+    [(GameView *)self.view setSkipLoop:gSkipMode];
 }
 - (void)onDump { tmu_request_dump(); }
 - (void)onCD { tmu_set_cd((tmu_get_cd() % 4) + 1); [self.cdButton setTitle:[NSString stringWithFormat:@"CD%d", tmu_get_cd()] forState:UIControlStateNormal]; }

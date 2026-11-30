@@ -184,7 +184,11 @@ static uint32_t com_call(CPU *c) {
         case 32: return 0;
         case 27: return 0;
         case 28: return 0;
-        case 29: { uint32_t k = ARG(3); if ((ARG(2) & 8) && k) { s->ck_lo = m_rd32(c, k); s->ck_hi = m_rd32(c, k + 4); s->has_ck = 1; } return 0; }
+        case 29: { /* SetColorKey(this, dwFlags, lpDDColorKey): ARG(0)=this, ARG(1)=flags, ARG(2)=key (was read one slot too far, so most keys were never set) */
+            uint32_t k = ARG(2);
+            if ((ARG(1) & 8 /* DDCKEY_SRCBLT */) && k) { s->ck_lo = m_rd32(c, k); s->ck_hi = m_rd32(c, k + 4); s->has_ck = 1;
+                static int nck = 0; if (nck++ < 40) fprintf(stderr, "  [SetColorKey] surf=%08x %ux%u bpp=%u key=%04x..%04x\n", th, s->w, s->h, s->bpp, s->ck_lo, s->ck_hi); }
+            return 0; }
         case 31: s->pal = ARG(1) ? m_rd32(c, ARG(1) + 8) + 1 : 0; return 0;
     } } else if (iface == IF_PAL) { Pal *p = &pals[m_rd32(c, th + 8)]; switch (idx) {
         case 4: for (uint32_t k = 0; k < ARG(3); k++) m_wr32(c, ARG(4) + 4 * k, p->col[(ARG(2) + k) & 255]); return 0;
