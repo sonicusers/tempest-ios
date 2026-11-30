@@ -29,6 +29,7 @@ xcrun clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=14.0 \
   -o "$APP/Tempest"
 
 cp Info.plist "$APP/Info.plist"
+cp icons/AppIcon60x60@*.png icons/AppIcon76x76@*.png icons/AppIcon83.5x83.5@*.png "$APP/"   # app icon (loose PNGs, no asset catalog)
 codesign --force --sign - "$APP" 2>/dev/null || true   # ad-hoc only; sideloaders replace it
 
 mkdir -p "$OUT/Payload"

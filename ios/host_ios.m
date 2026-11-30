@@ -254,7 +254,7 @@ static volatile BOOL gSkipMode;   // SKIP button: when ON the game auto-clicks t
         int fr, hl; unsigned long long ic; unsigned eip; tmu_status(&fr, &hl, &ic, &eip);
         gHud.text = [NSString stringWithFormat:@" frame %d  %.1f Minstr/s  eip %08x  vm:%@  bgm:%@ phone-vol:%.2f game-vol:%.0f%% ", fr, (double)(ic - lastIc) / 1e6, eip, hl ? @"STOPPED" : @"running", music_any_playing() ? @"on" : @"off", [AVAudioSession sharedInstance].outputVolume, 100.0 * fmin(1.0, pow(10.0, tmu_game_vol_db100 / 2000.0))];
         { static int nStatus = 0; if (++nStatus % 10 == 1)   // the HUD numbers go to the log every ~10 s instead
-            fprintf(stderr, "  [status] frame=%d %.1f Minstr/s eip=%08x vm=%s bgm=%s phone-vol=%.2f\n", fr, (double)(ic - lastIc) / 1e6, eip, hl ? "STOPPED" : "running", music_any_playing() ? "on" : "off", [AVAudioSession sharedInstance].outputVolume); }
+            fprintf(stderr, "  [status] frame=%d %.1f Minstr/s eip=%08x vm=%s bgm=%s phone-vol=%.2f game-vol=%.0f%%\n", fr, (double)(ic - lastIc) / 1e6, eip, hl ? "STOPPED" : "running", music_any_playing() ? "on" : "off", [AVAudioSession sharedInstance].outputVolume, 100.0 * fmin(1.0, pow(10.0, tmu_game_vol_db100 / 2000.0))); }
         {   // watchdog: the engine burns CPU but nothing is drawn for 3 seconds -> write a state dump to the log
             static int wdFr = -1, stale = 0; static unsigned long long wdIc = 0;
             if (!hl && fr == wdFr && (ic - wdIc) > 50000000ULL) { if (++stale == 3) { tmu_request_dump(); gHud.text = [gHud.text stringByAppendingString:@" HANG? dump->log "]; } } else stale = 0;
