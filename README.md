@@ -63,3 +63,8 @@ gcc -O2 -w -o tmu core/x86.c core/main.c core/host_stub.c -lm
 TMU_TRACE=1 ./tmu <게임 폴더>
 ```
 환경변수: `TMU_INPUT`(입력 스크립트), `TMU_FRAMES`/`TMU_DUMP_EVERY`(화면 덤프), `TMU_STATS`, `TMU_PROF`, `TMU_VERIFY`(네이티브 최적화 검증) 등. 동영상은 PC에서 ffmpeg를 파이프로 사용합니다.
+
+## 변경 기록 (효과음/보이스 수정)
+- 전투 효과음/보이스가 안 나던 원인: `mmioDescend`가 RIFF 청크의 `dwDataOffset`을 형식 ID 뒤(+12)로 돌려줬는데, Windows 규칙은 형식 ID 앞(+8)입니다. 엔진의 WAV 로더(0x10032050)가 `dwDataOffset + 4`로 이동한 뒤 `data` 청크를 찾는데, 4바이트 어긋나서 실패했고 그 결과 DirectSound 보조 버퍼가 한 번도 만들어지지 않았습니다.
+- `core/audio.inc`: `dwDataOffset = 헤더 위치 + 8`로 수정하고, 디센드 후 파일 위치는 형식 ID 뒤로, `mmioAscend`는 `dwDataOffset + cksize`로 정리
+- 검증: `tests/test_mmio.c`로 엔진의 로딩 순서를 재현해 `eff/*.pak` 안의 WAV 604개를 읽고 데이터가 바이트 단위로 일치함을 확인 (수정 전에는 첫 항목부터 청크 탐색 실패)

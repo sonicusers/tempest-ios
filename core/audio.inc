@@ -41,25 +41,26 @@ static uint32_t w_mmioRead(CPU *c) { int i = mmget(ARG(0)); if (i < 0) return 0x
 static int mm_hdr(CPU *c, int i, uint32_t ck) {   /* read chunk header at pos into MMCKINFO */
     uint8_t h[12]; fseek(mm[i].f, mm[i].pos, SEEK_SET); if (fread(h, 1, 8, mm[i].f) != 8) return 0;
     uint32_t id, sz; memcpy(&id, h, 4); memcpy(&sz, h + 4, 4); m_wr32(c, ck, id); m_wr32(c, ck + 4, sz); m_wr32(c, ck + 8, 0);
-    if (id == 0x46464952 || id == 0x5453494C) { if (fread(h + 8, 1, 4, mm[i].f) != 4) return 0; memcpy(&id, h + 8, 4); m_wr32(c, ck + 8, id); m_wr32(c, ck + 12, mm[i].pos + 12); }
+    if (id == 0x46464952 || id == 0x5453494C) { if (fread(h + 8, 1, 4, mm[i].f) != 4) return 0; memcpy(&id, h + 8, 4); m_wr32(c, ck + 8, id); m_wr32(c, ck + 12, mm[i].pos + 8); }
     else m_wr32(c, ck + 12, mm[i].pos + 8);
     return 1;
 }
+static long mm_after_hdr(CPU *c, uint32_t ck) { return (long)m_rd32(c, ck + 12) + (m_rd32(c, ck + 8) ? 4 : 0); }
 static uint32_t w_mmioDescend(CPU *c) {
     int i = mmget(ARG(0)); if (i < 0) return 0xB; uint32_t ck = ARG(1), parent = ARG(2), fl = ARG(3);
     long end = 0x7FFFFFFF; if (parent) { end = (long)m_rd32(c, parent + 12) + (long)m_rd32(c, parent + 4); if (!(fl & 0x70)) {} }
-    if (!(fl & 0x70)) { if (!mm_hdr(c, i, ck)) return 0x10B; mm[i].pos = (long)m_rd32(c, ck + 12); return 0; }
+    if (!(fl & 0x70)) { if (!mm_hdr(c, i, ck)) return 0x10B; mm[i].pos = mm_after_hdr(c, ck); return 0; }
     uint32_t want = m_rd32(c, ck), wtype = m_rd32(c, ck + 8);
     while (mm[i].pos + 8 <= end) {
         long start = mm[i].pos;
         if (!mm_hdr(c, i, ck)) return 0x10B;
         uint32_t id = m_rd32(c, ck), sz = m_rd32(c, ck + 4), ty = m_rd32(c, ck + 8);
         int ok = (fl & 0x10) ? id == want : (fl & 0x20) ? (id == 0x46464952 && ty == wtype) : (id == 0x5453494C && ty == wtype);
-        if (ok) { mm[i].pos = (long)m_rd32(c, ck + 12); return 0; }
+        if (ok) { mm[i].pos = mm_after_hdr(c, ck); return 0; }
         mm[i].pos = start + 8 + sz + (sz & 1);
     }
     return 0x10B; }
-static uint32_t w_mmioAscend(CPU *c) { int i = mmget(ARG(0)); if (i < 0) return 0xB; uint32_t ck = ARG(1); mm[i].pos = (long)m_rd32(c, ck + 12) + (long)m_rd32(c, ck + 4); if (m_rd32(c, ck + 8)) mm[i].pos -= 4; mm[i].pos += mm[i].pos & 1; return 0; }
+static uint32_t w_mmioAscend(CPU *c) { int i = mmget(ARG(0)); if (i < 0) return 0xB; uint32_t ck = ARG(1); mm[i].pos = (long)m_rd32(c, ck + 12) + (long)m_rd32(c, ck + 4); mm[i].pos += mm[i].pos & 1; return 0; }
 
 /* waveOut: accept everything, treat buffers as instantly played */
 static uint32_t w_waveOutOpen(CPU *c) {

@@ -84,7 +84,9 @@ void host_sfx_play(uint32_t id, const uint8_t *pcm, uint32_t len, int ch, int ra
         NSError *e = nil;
         AVAudioPlayer *pl = [[AVAudioPlayer alloc] initWithData:wav fileTypeHint:AVFileTypeWAVE error:&e];
         if (!pl) { NSLog(@"sfx open failed: %@", e); return; }
-        pl.volume = gain; pl.numberOfLoops = loop ? -1 : 0; gSfx[@(id)] = pl; [pl play];
+        pl.volume = gain; pl.numberOfLoops = loop ? -1 : 0; gSfx[@(id)] = pl;
+        BOOL ok = [pl play];
+        static int nlog = 0; if (nlog++ < 40) NSLog(@"sfx id=%u %uB %dch %dHz %dbit loop=%d gain=%.3f -> play=%d dur=%.2fs", id, (unsigned)wav.length, ch, rate, bits, loop, gain, ok, pl.duration);
     });
 }
 void host_sfx_stop(uint32_t id) { dispatch_async(gAudioQ, ^{ [gSfx[@(id)] stop]; [gSfx removeObjectForKey:@(id)]; }); }

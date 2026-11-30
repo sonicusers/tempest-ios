@@ -59,9 +59,12 @@ static uint32_t com_ds(CPU *c, int iface, int idx) {
             if (ARG(5)) m_wr32(c, ARG(5), n2 ? b->buf : 0); if (ARG(6)) m_wr32(c, ARG(6), n2); return 0; }
         case 12: { // Play(res1, res2, flags)
             if (b->primary) return 0; b->looping = (ARG(3) & 1) != 0;
+            { static int npl = 0; if (npl++ < 60) fprintf(stderr, "  [DS Play] buf=%08x %u bytes %uch %uHz %ubit%s vol=%d %s\n", th, b->size, b->ch, b->rate, b->bits, b->looping ? " loop" : "", b->vol, b->playing ? "(already playing, ignored)" : ""); }
             if (!b->playing) { b->playing = 1; b->start_ms = now_ms(); if (!b->looping && b->base_pos == 0) wave_note(c, b->buf, b->size, "DS Play"); host_sfx_play(m_rd32(c, th + 8), c->mem + b->buf, b->size, b->ch, b->rate, b->bits, b->looping, b->vol); }
             return 0; }
-        case 13: b->base_pos = ARG(1); b->start_ms = now_ms(); return 0;
+        case 13: b->base_pos = ARG(1); b->start_ms = now_ms();
+            if (b->playing && !b->primary && ARG(1) == 0) { static int nrs = 0; if (nrs++ < 30) fprintf(stderr, "  [DS SetCurrentPosition(0) while playing] restart buf=%08x\n", th); host_sfx_play(m_rd32(c, th + 8), c->mem + b->buf, b->size, b->ch, b->rate, b->bits, b->looping, b->vol); }
+            return 0;
         case 14: return 0;
         case 15: b->vol = (int32_t)ARG(1); return 0;
         case 16: return 0;
